@@ -140,12 +140,14 @@ func set_commander_bar(show_bar: bool, active_tool: int, resources: int) -> void
 		return
 	_cmd_bar_tool = active_tool
 	_cmd_bar_resources = resources
+	var ref_cost: int = BuildRules.cost_of(BuildRules.Kind.REFINERY)
+	var fac_cost: int = BuildRules.cost_of(BuildRules.Kind.FACTORY)
 	var labels: Array[String] = [
 		"[1] Waypoint",
-		"[2] Refinery (%d)" % BuildRules.REFINERY_COST,
-		"[3] Factory (%d)" % BuildRules.FACTORY_COST,
+		"[2] Refinery (%d)" % ref_cost,
+		"[3] Factory (%d)" % fac_cost,
 	]
-	var costs: Array[int] = [0, BuildRules.REFINERY_COST, BuildRules.FACTORY_COST]
+	var costs: Array[int] = [0, ref_cost, fac_cost]
 	for i: int in range(_cmd_buttons.size()):
 		var b: Button = _cmd_buttons[i]
 		b.text = ("> " + labels[i] + " <") if i == active_tool else labels[i]

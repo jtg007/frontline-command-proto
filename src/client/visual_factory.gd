@@ -125,8 +125,9 @@ static func make_waypoint() -> Node3D:
 	root.add_child(beam)
 	var ring := MeshInstance3D.new()
 	var torus := TorusMesh.new()
-	torus.inner_radius = OrderRules.WAYPOINT_REACHED_RADIUS - 0.35
-	torus.outer_radius = OrderRules.WAYPOINT_REACHED_RADIUS
+	var wp_r: float = GameDefs.infantry().waypoint_reached_radius
+	torus.inner_radius = wp_r - 0.35
+	torus.outer_radius = wp_r
 	ring.mesh = torus
 	ring.material_override = _order_material("ring", 0.85, false)
 	ring.position = Vector3(0.0, 0.15, 0.0)
@@ -225,7 +226,8 @@ static func _cylinder(key: String, radius: float, height: float) -> Mesh:
 static func _capsule() -> Mesh:
 	if not _meshes.has("capsule"):
 		var m := CapsuleMesh.new()
-		m.radius = BodyFactory.PLAYER_RADIUS
-		m.height = BodyFactory.PLAYER_HEIGHT
+		var inf: InfantryDef = GameDefs.infantry()
+		m.radius = inf.capsule_radius
+		m.height = inf.capsule_height
 		_meshes["capsule"] = m
 	return _meshes["capsule"]

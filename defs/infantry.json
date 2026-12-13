@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "walk_speed": 6.0,
+  "ground_accel": 60.0,
+  "air_accel": 8.0,
+  "gravity": 18.0,
+  "jump_speed": 6.5,
+  "eye_height": 1.6,
+  "capsule_radius": 0.4,
+  "capsule_height": 1.8,
+  "respawn_delay_sec": 3.0,
+  "build_edge_range": 5.5,
+  "enter_vehicle_range": 4.5,
+  "command_post_range": 6.0,
+  "waypoint_reached_radius": 8.0,
+  "kill_y": -25.0,
+  "max_hp": 100.0,
+  "resistance_class": "INFANTRY"
+}

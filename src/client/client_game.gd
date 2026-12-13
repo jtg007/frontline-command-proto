@@ -54,7 +54,7 @@ var waypoint_log: Array[PackedInt32Array] = []
 
 var team_resources: int = 0
 var team_income: int = 0
-var income_interval_sec: float = BuildRules.payout_interval_sec()
+var income_interval_sec: float = 3.0
 ## Every economy message received this session: [team, resources, income] (used by tests).
 var economy_log: Array[PackedInt32Array] = []
 var buildings: Dictionary[int, BuildRules.Building] = {}
@@ -103,6 +103,7 @@ var _cam_ray: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.new()
 func setup(launch_args: LaunchArgs, bridge: NetBridge, world: Node3D) -> void:
 	args = launch_args
 	net = bridge
+	income_interval_sec = BuildRules.payout_interval_sec()
 	ClientInput.ensure_actions()
 	map = MapInfo.load_into(world)
 	_forbidden_points = BuildRules.map_forbidden_points(map)
@@ -228,7 +229,7 @@ func disconnect_from_server(reason: String) -> void:
 
 func _on_connected() -> void:
 	events.add("NET", "connected, sending hello (build %s)" % BuildInfo.build_id())
-	net.send_hello(NetProtocol.PROTOCOL_VERSION, BuildInfo.build_id(), _player_name, _preferred_team)
+	net.send_hello(NetProtocol.PROTOCOL_VERSION, BuildInfo.build_id(), _player_name, _preferred_team, GameDefs.get_manifest_hash())
 
 
 func _on_connection_failed() -> void:
@@ -244,7 +245,10 @@ func _on_rejected(reason: String) -> void:
 	events.add("NET", "rejected: %s" % reason)
 
 
-func _on_welcomed(id: int, team: int, build: String, map_id: String, server_tick: int) -> void:
+func _on_welcomed(id: int, team: int, build: String, map_id: String, server_tick: int, server_manifest: String) -> void:
+	if server_manifest != GameDefs.get_manifest_hash():
+		disconnect_from_server("Def manifest mismatch: server defs (%s) differ from yours (%s)." % [server_manifest.left(12), GameDefs.get_manifest_hash().left(12)])
+		return
 	my_id = id
 	my_team = team
 	server_build = build
@@ -301,7 +305,7 @@ func _on_snapshot(bytes: PackedByteArray) -> void:
 		if _bad_snapshots <= 3:
 			events.add("NET", "malformed snapshot (%d bytes) dropped" % bytes.size())
 		return
-	if _last_snapshot_tick >= 0 and snap.tick - _last_snapshot_tick > NetProtocol.SNAPSHOT_INTERVAL_TICKS * 6:
+	if _last_snapshot_tick >= 0 and snap.tick - _last_snapshot_tick > TickConfig.seconds_to_ticks(0.40):
 		events.add("NET", "snapshot gap: %d ticks without data" % (snap.tick - _last_snapshot_tick))
 	if buffer.push(snap):
 		_last_snapshot_tick = snap.tick
@@ -342,11 +346,7 @@ func _on_buildings(entries: Array) -> void:
 		if not (e is Array):
 			continue
 		var row: Array = e
-		if row.size() < 8:
-			continue
-		if not (row[0] is int and row[1] is int and row[2] is int and row[3] is Vector3 \
-				and row[4] is float and row[5] is float \
-				and row[6] is bool and row[7] is int):
+		if row.size() < 8 or not (row[0] is int and row[1] is int and row[2] is int and row[3] is Vector3 and row[4] is float and row[5] is float and row[6] is bool and row[7] is int):
 			continue
 		var b := BuildRules.Building.new()
 		b.id = row[0]
@@ -374,9 +374,7 @@ func _on_action_result(request_id: int, ok: bool, message: String) -> void:
 		_hud.toast(message, Hud.WARN_COLOR)
 	elif action == NetProtocol.Action.PLACE_WAYPOINT:
 		_hud.toast("Waypoint placed — your team can see it.", OK_COLOR)
-	elif action == NetProtocol.Action.PLACE_REFINERY:
-		_cmd_tool = CmdTool.WAYPOINT
-	elif action == NetProtocol.Action.PLACE_FACTORY:
+	elif action == NetProtocol.Action.PLACE_REFINERY or action == NetProtocol.Action.PLACE_FACTORY:
 		_cmd_tool = CmdTool.WAYPOINT
 	action_result.emit(request_id, ok, message)
 
@@ -546,7 +544,7 @@ func _set_mode(m: Mode) -> void:
 			_cmd_yaw = 0.0 if my_team != Teams.RED else PI
 			_build_yaw = _cmd_yaw
 			_cmd_tool = CmdTool.WAYPOINT
-			_hud.toast("Commander: [1] Waypoint · [2] Refinery (%d) · [3] Factory (%d)." % [BuildRules.REFINERY_COST, BuildRules.FACTORY_COST], OK_COLOR)
+			_hud.toast("Commander: [1] Waypoint · [2] Refinery (%d) · [3] Factory (%d)." % [BuildRules.cost_of(BuildRules.Kind.REFINERY), BuildRules.cost_of(BuildRules.Kind.FACTORY)], OK_COLOR)
 		Mode.INFANTRY:
 			_cmd_tool = CmdTool.WAYPOINT
 			view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
@@ -555,7 +553,7 @@ func _set_mode(m: Mode) -> void:
 		Mode.DEAD:
 			_cmd_tool = CmdTool.WAYPOINT
 			view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
-			_hud.toast("You died — respawning in 3 s.", Hud.WARN_COLOR)
+			_hud.toast("You died — respawning in %d s." % roundi(GameDefs.infantry().respawn_delay_sec), Hud.WARN_COLOR)
 	_apply_mouse_mode()
 
 
@@ -571,7 +569,7 @@ func _update_camera(delta: float) -> void:
 	match mode:
 		Mode.INFANTRY:
 			if me != null:
-				_camera.position = me.pos + Vector3.UP * PlayerMotor.EYE_HEIGHT
+				_camera.position = me.pos + Vector3.UP * GameDefs.infantry().eye_height
 			_camera.rotation = Vector3(look_pitch, look_yaw, 0.0)
 		Mode.DRIVER:
 			var v: SnapshotCodec.VehicleSnap = my_vehicle()
@@ -625,7 +623,7 @@ func _update_placement_ghost() -> void:
 		_ghost_reason = BuildRules.check_place_refinery(true, p, map.bounds, map.resource_nodes, _buildings_list, team_resources)
 		if _ghost_reason == "":
 			for vid: int in view.vehicles:
-				if BuildRules.distance_to_footprint(view.vehicles[vid].pos, show_pos, 0.0, BuildRules.REFINERY_HALF_EXTENTS) < 2.8:
+				if BuildRules.distance_to_footprint(view.vehicles[vid].pos, show_pos, 0.0, GameDefs.buildings().refinery.half_extents) < 2.8:
 					_ghost_reason = "Clear the tank off the Resource Node before placing a Refinery."
 					break
 		_ghost_valid = _ghost_reason == ""
@@ -651,7 +649,7 @@ func _check_ghost_factory_clearance(pos: Vector3, yaw: float) -> String:
 	var space: PhysicsDirectSpaceState3D = _camera.get_world_3d().direct_space_state
 	var rot := Basis(Vector3.UP, yaw)
 	var hull := BoxShape3D.new()
-	hull.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0, 5.4, BuildRules.FACTORY_HALF_EXTENTS.z * 2.0)
+	hull.size = Vector3(GameDefs.buildings().factory.half_extents.x * 2.0, 5.4, GameDefs.buildings().factory.half_extents.z * 2.0)
 	var q := PhysicsShapeQueryParameters3D.new()
 	q.shape = hull
 	q.collision_mask = BodyFactory.LAYER_WORLD
@@ -659,12 +657,12 @@ func _check_ghost_factory_clearance(pos: Vector3, yaw: float) -> String:
 	if not space.intersect_shape(q, 1).is_empty():
 		return "Space is blocked — move the Factory to clear ground."
 	for vid: int in view.vehicles:
-		if BuildRules.distance_to_footprint(view.vehicles[vid].pos, pos, yaw, BuildRules.FACTORY_HALF_EXTENTS) < 2.2:
+		if BuildRules.distance_to_footprint(view.vehicles[vid].pos, pos, yaw, GameDefs.buildings().factory.half_extents) < 2.2:
 			return "Space is blocked — move the Factory to clear ground."
 	var exit_box := BoxShape3D.new()
-	exit_box.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0 - 1.2, 3.0, BuildRules.FACTORY_EXIT_LANE_LENGTH)
+	exit_box.size = Vector3(GameDefs.buildings().factory.half_extents.x * 2.0 - 1.2, 3.0, GameDefs.buildings().factory.exit_lane_length)
 	q.shape = exit_box
-	var exit_offset: Vector3 = rot * Vector3(0.0, 1.85, -(BuildRules.FACTORY_HALF_EXTENTS.z + BuildRules.FACTORY_EXIT_LANE_LENGTH * 0.5))
+	var exit_offset: Vector3 = rot * Vector3(0.0, 1.85, -(GameDefs.buildings().factory.half_extents.z + GameDefs.buildings().factory.exit_lane_length * 0.5))
 	q.transform = Transform3D(rot, pos + exit_offset)
 	if not space.intersect_shape(q, 1).is_empty():
 		return "Factory exit would be blocked by an obstacle — rotate (R) or move it."
@@ -689,9 +687,9 @@ func _update_hud() -> void:
 			var unbuilt: BuildRules.Building = nearest_own_building(0, true, false)
 			var built_fac: BuildRules.Building = nearest_own_building(BuildRules.Kind.FACTORY, false, true)
 			var v: SnapshotCodec.VehicleSnap = own_team_vehicle()
-			var near_tank: bool = me != null and v != null and _flat(me.pos, v.pos) <= OrderRules.ENTER_VEHICLE_RANGE
-			var near_unbuilt: bool = me != null and unbuilt != null and BuildRules.distance_to_footprint(me.pos, unbuilt.pos, unbuilt.yaw, BuildRules.half_extents_of(unbuilt.kind)) <= BuildRules.BUILD_EDGE_RANGE
-			var near_factory: bool = me != null and built_fac != null and BuildRules.distance_to_footprint(me.pos, built_fac.pos, built_fac.yaw, BuildRules.FACTORY_HALF_EXTENTS) <= BuildRules.BUY_EDGE_RANGE
+			var near_tank: bool = me != null and v != null and _flat(me.pos, v.pos) <= GameDefs.infantry().enter_vehicle_range
+			var near_unbuilt: bool = me != null and unbuilt != null and BuildRules.distance_to_footprint(me.pos, unbuilt.pos, unbuilt.yaw, BuildRules.half_extents_of(unbuilt.kind)) <= GameDefs.infantry().build_edge_range
+			var near_factory: bool = me != null and built_fac != null and BuildRules.distance_to_footprint(me.pos, built_fac.pos, built_fac.yaw, GameDefs.buildings().factory.half_extents) <= GameDefs.buildings().buy_edge_range
 			if near_unbuilt:
 				var pct: int = roundi(unbuilt.progress * 100.0)
 				var building_now: bool = not _hud.is_menu_open() and (Input.is_action_pressed("build") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
@@ -699,20 +697,20 @@ func _update_hud() -> void:
 				hint_color = VisualFactory.ORDER_COLOR
 			elif near_tank and near_factory:
 				var tank_hint: String = "[E] Drive the tank" if v.driver == 0 else "Tank driver: %s" % roster_names.get(v.driver, "?")
-				hint = "%s  ·  [B] Buy tank (%d res)" % [tank_hint, BuildRules.TANK_COST]
+				hint = "%s  ·  [B] Buy tank (%d res)" % [tank_hint, GameDefs.default_vehicle().cost]
 			elif near_tank:
 				hint = "[E] Drive the tank" if v.driver == 0 else "Tank driver: %s" % roster_names.get(v.driver, "?")
 			elif near_factory:
 				if BuildRules.is_point_in_factory_player_bay(me.pos, built_fac.pos, built_fac.yaw):
-					hint = "Step clear of the tank bay, then press [B] to buy tank (%d res)" % BuildRules.TANK_COST
+					hint = "Step clear of the tank bay, then press [B] to buy tank (%d res)" % GameDefs.default_vehicle().cost
 					hint_color = Hud.WARN_COLOR
-				elif team_resources < BuildRules.TANK_COST:
-					hint = "Buy tank: need %d more res (%d / %d)" % [BuildRules.TANK_COST - team_resources, team_resources, BuildRules.TANK_COST]
+				elif team_resources < GameDefs.default_vehicle().cost:
+					hint = "Buy tank: need %d more res (%d / %d)" % [GameDefs.default_vehicle().cost - team_resources, team_resources, GameDefs.default_vehicle().cost]
 					hint_color = Hud.WARN_COLOR
 				else:
-					hint = "[B] Buy tank (%d res)" % BuildRules.TANK_COST
+					hint = "[B] Buy tank (%d res)" % GameDefs.default_vehicle().cost
 					hint_color = OK_COLOR
-			elif me != null and Teams.is_valid(my_team) and _flat(me.pos, map.command_posts[my_team]) <= OrderRules.COMMAND_POST_RANGE:
+			elif me != null and Teams.is_valid(my_team) and _flat(me.pos, map.command_posts[my_team]) <= GameDefs.infantry().command_post_range:
 				hint = "[C] Take command" if cmd_id == 0 else "%s is your Commander" % cmd_name
 		Mode.DRIVER:
 			_hud.set_help("W/S throttle · A/D steer · Mouse look around · E get out · F8 bug report · Esc menu")
@@ -720,15 +718,15 @@ func _update_hud() -> void:
 			if v != null:
 				hint = "%d km/h" % roundi(absf(v.speed) * 3.6)
 		Mode.COMMANDER:
-			_hud.set_help("1 Waypoint · 2 Refinery (%d) · 3 Factory (%d) · R rotate · Right-click waypoint/cancel · WASD pan · Q/E rotate cam · Wheel zoom · C leave" % [BuildRules.REFINERY_COST, BuildRules.FACTORY_COST])
+			_hud.set_help("1 Waypoint · 2 Refinery (%d) · 3 Factory (%d) · R rotate · Right-click waypoint/cancel · WASD pan · Q/E rotate cam · Wheel zoom · C leave" % [BuildRules.cost_of(BuildRules.Kind.REFINERY), BuildRules.cost_of(BuildRules.Kind.FACTORY)])
 			match _cmd_tool:
 				CmdTool.WAYPOINT:
 					hint = "COMMANDER · Click ground to place Waypoint"
 				CmdTool.REFINERY:
-					hint = "Left-click Resource Node to place Refinery (-%d res) · Right-click cancel" % BuildRules.REFINERY_COST if _ghost_valid else _ghost_reason
+					hint = "Left-click Resource Node to place Refinery (-%d res) · Right-click cancel" % BuildRules.cost_of(BuildRules.Kind.REFINERY) if _ghost_valid else _ghost_reason
 					hint_color = OK_COLOR if _ghost_valid else Hud.WARN_COLOR
 				CmdTool.FACTORY:
-					hint = "Left-click to place Vehicle Factory (-%d res) · [R] rotate · Right-click cancel" % BuildRules.FACTORY_COST if _ghost_valid else _ghost_reason
+					hint = "Left-click to place Vehicle Factory (-%d res) · [R] rotate · Right-click cancel" % BuildRules.cost_of(BuildRules.Kind.FACTORY) if _ghost_valid else _ghost_reason
 					hint_color = OK_COLOR if _ghost_valid else Hud.WARN_COLOR
 		Mode.DEAD:
 			_hud.set_help("")
@@ -922,6 +920,7 @@ func _finish_bug_report(bug_id: String) -> void:
 		"commit": BuildInfo.commit(),
 		"built_at": BuildInfo.built_at(),
 		"protocol": NetProtocol.PROTOCOL_VERSION,
+		"manifest_hash": GameDefs.get_manifest_hash(),
 		"server_build": server_build,
 		"server_address": server_address,
 		"time_utc": Time.get_datetime_string_from_system(true),

@@ -3,46 +3,12 @@ extends RefCounted
 ## Pure single source of truth for Steps D–F: team resources, Refineries, Vehicle Factories,
 ## construction progress, exit-lane clearance, and tank purchases.
 ## Every check returns "" when allowed, otherwise a plain-English reason shown as-is.
+## All tuning values come from GameDefs (res://defs/*.json) and TickConfig.
 
 enum Kind {
 	REFINERY = 1,
 	FACTORY = 2,
 }
-
-const STARTING_RESOURCES: int = 150
-
-const REFINERY_COST: int = 100
-const REFINERY_BUILD_TIME: float = 4.0
-const REFINERY_PAYOUT: int = 50
-const REFINERY_INTERVAL_TICKS: int = NetProtocol.TICK_RATE * 3  # 3.0 s per payout
-const REFINERY_HALF_EXTENTS: Vector3 = Vector3(3.0, 2.0, 3.0)
-
-const FACTORY_COST: int = 300
-const FACTORY_BUILD_TIME: float = 5.0
-const FACTORY_HALF_EXTENTS: Vector3 = Vector3(5.0, 3.25, 7.25)
-const FACTORY_EXIT_LANE_LENGTH: float = 10.0
-const FACTORY_SPAWN_LOCAL: Vector3 = Vector3(0.0, 0.0, -1.0)
-## Local XZ bounds inside/in front of a Factory (-Z = open front) checked before spawning a tank.
-const FACTORY_BAY_HALF_X: float = 4.2
-const FACTORY_BAY_Z_MIN: float = -12.5
-const FACTORY_BAY_Z_MAX: float = 6.0
-const FACTORY_PLAYER_BAY_HALF_X: float = 2.8
-const FACTORY_PLAYER_BAY_Z_MIN: float = -5.5
-const FACTORY_PLAYER_BAY_Z_MAX: float = 3.5
-
-const TANK_COST: int = 200
-
-const NODE_SNAP_RADIUS: float = 10.0
-const BUILD_EDGE_RANGE: float = 5.5
-const BUY_EDGE_RANGE: float = 6.5
-const PLACEMENT_MARGIN: float = 1.5
-const MAX_GROUND_SLOPE_DIFF: float = 0.75
-const MAX_FACTORIES_PER_TEAM: int = 2
-const MAX_VEHICLES_PER_TEAM: int = 4
-const MAX_RAW_YAW: float = 1000.0
-const FORBIDDEN_CP_RADIUS: float = 6.0
-const FORBIDDEN_SPAWN_RADIUS: float = 5.0
-const FORBIDDEN_NODE_RADIUS: float = 4.5
 
 
 class Building:
@@ -58,43 +24,31 @@ class Building:
 
 
 static func cost_of(kind: int) -> int:
-	match kind:
-		Kind.REFINERY:
-			return REFINERY_COST
-		Kind.FACTORY:
-			return FACTORY_COST
-	return 0
+	var spec: BuildingDefs.BuildingSpec = GameDefs.buildings().spec_by_kind(kind)
+	return spec.cost if spec != null else 0
 
 
 static func build_time_of(kind: int) -> float:
-	match kind:
-		Kind.REFINERY:
-			return REFINERY_BUILD_TIME
-		Kind.FACTORY:
-			return FACTORY_BUILD_TIME
-	return 1.0
+	var spec: BuildingDefs.BuildingSpec = GameDefs.buildings().spec_by_kind(kind)
+	return spec.build_time_sec if spec != null else 1.0
 
 
 static func name_of(kind: int) -> String:
-	match kind:
-		Kind.REFINERY:
-			return "Refinery"
-		Kind.FACTORY:
-			return "Vehicle Factory"
-	return "Building"
+	var spec: BuildingDefs.BuildingSpec = GameDefs.buildings().spec_by_kind(kind)
+	return spec.display_name if spec != null else "Building"
 
 
 static func half_extents_of(kind: int) -> Vector3:
-	match kind:
-		Kind.REFINERY:
-			return REFINERY_HALF_EXTENTS
-		Kind.FACTORY:
-			return FACTORY_HALF_EXTENTS
-	return Vector3.ONE
+	var spec: BuildingDefs.BuildingSpec = GameDefs.buildings().spec_by_kind(kind)
+	return spec.half_extents if spec != null else Vector3.ONE
 
 
 static func payout_interval_sec() -> float:
-	return float(REFINERY_INTERVAL_TICKS) / float(NetProtocol.TICK_RATE)
+	return GameDefs.economy().refinery_payout_interval_sec
+
+
+static func refinery_interval_ticks(hz: int = TickConfig.SIM_TICK_HZ) -> int:
+	return TickConfig.seconds_to_ticks(payout_interval_sec(), hz)
 
 
 static func normalize_yaw(yaw: float) -> float:
@@ -114,13 +68,14 @@ static func map_forbidden_points(map: MapInfo) -> Array[Vector3]:
 
 
 static func map_forbidden_radii(map: MapInfo) -> PackedFloat32Array:
+	var bd: BuildingDefs = GameDefs.buildings()
 	var radii := PackedFloat32Array()
 	for _cp: Vector3 in map.command_posts:
-		radii.append(FORBIDDEN_CP_RADIUS)
+		radii.append(bd.forbidden_cp_radius)
 	for _sp: Vector3 in map.spawns:
-		radii.append(FORBIDDEN_SPAWN_RADIUS)
+		radii.append(bd.forbidden_spawn_radius)
 	for _rn: Vector3 in map.resource_nodes:
-		radii.append(FORBIDDEN_NODE_RADIUS)
+		radii.append(bd.forbidden_node_radius)
 	return radii
 
 
@@ -143,27 +98,28 @@ static func distance_to_footprint(point: Vector3, b_pos: Vector3, b_yaw: float, 
 
 static func factory_spawn_transform(pos: Vector3, yaw: float) -> Transform3D:
 	var b := Basis(Vector3.UP, yaw)
-	return Transform3D(b, pos + b * FACTORY_SPAWN_LOCAL)
+	return Transform3D(b, pos + b * GameDefs.buildings().factory.spawn_local)
 
 
 ## Center, four footprint corners, and front exit midpoint — used for flat-ground verification.
 static func factory_sample_points(pos: Vector3, yaw: float) -> Array[Vector3]:
+	var f: BuildingDefs.BuildingSpec = GameDefs.buildings().factory
 	var b := Basis(Vector3.UP, yaw)
-	var hx: float = FACTORY_HALF_EXTENTS.x
-	var hz: float = FACTORY_HALF_EXTENTS.z
+	var hx: float = f.half_extents.x
+	var hz: float = f.half_extents.z
 	return [
 		pos,
 		pos + b * Vector3(-hx, 0.0, -hz),
 		pos + b * Vector3(hx, 0.0, -hz),
 		pos + b * Vector3(-hx, 0.0, hz),
 		pos + b * Vector3(hx, 0.0, hz),
-		pos + b * Vector3(0.0, 0.0, -(hz + FACTORY_EXIT_LANE_LENGTH * 0.5)),
+		pos + b * Vector3(0.0, 0.0, -(hz + f.exit_lane_length * 0.5)),
 	]
 
 
 static func nearest_resource_node(pos: Vector3, nodes: Array[Vector3]) -> int:
 	var best: int = -1
-	var best_d: float = NODE_SNAP_RADIUS
+	var best_d: float = GameDefs.buildings().node_snap_radius
 	for i: int in range(nodes.size()):
 		var d: float = Vector2(pos.x - nodes[i].x, pos.z - nodes[i].z).length()
 		if d <= best_d:
@@ -188,21 +144,24 @@ static func team_factory_count(team: int, buildings: Array[Building]) -> int:
 
 
 static func team_income_per_interval(team: int, buildings: Array[Building]) -> int:
+	var payout: int = GameDefs.economy().refinery_payout
 	var total: int = 0
 	for b: Building in buildings:
 		if b.kind == Kind.REFINERY and b.team == team and b.built:
-			total += REFINERY_PAYOUT
+			total += payout
 	return total
 
 
 static func is_point_in_factory_vehicle_bay(point: Vector3, factory_pos: Vector3, factory_yaw: float) -> bool:
+	var f: BuildingDefs.BuildingSpec = GameDefs.buildings().factory
 	var local: Vector2 = to_local_xz(point, factory_pos, factory_yaw)
-	return absf(local.x) <= FACTORY_BAY_HALF_X and local.y >= FACTORY_BAY_Z_MIN and local.y <= FACTORY_BAY_Z_MAX
+	return absf(local.x) <= f.bay_half_x and local.y >= f.bay_z_min and local.y <= f.bay_z_max
 
 
 static func is_point_in_factory_player_bay(point: Vector3, factory_pos: Vector3, factory_yaw: float) -> bool:
+	var f: BuildingDefs.BuildingSpec = GameDefs.buildings().factory
 	var local: Vector2 = to_local_xz(point, factory_pos, factory_yaw)
-	return absf(local.x) <= FACTORY_PLAYER_BAY_HALF_X and local.y >= FACTORY_PLAYER_BAY_Z_MIN and local.y <= FACTORY_PLAYER_BAY_Z_MAX
+	return absf(local.x) <= f.player_bay_half_x and local.y >= f.player_bay_z_min and local.y <= f.player_bay_z_max
 
 
 ## 2D OBB Separating Axis Theorem check on the XZ plane.
@@ -213,13 +172,10 @@ static func footprints_overlap(pos_a: Vector3, yaw_a: float, half_a: Vector3, po
 	var bx_f := Vector2(sin(yaw_b), cos(yaw_b))
 	var ha_x: float = half_a.x + pad
 	var ha_z: float = half_a.z + pad
-	var hb_x: float = half_b.x
-	var hb_z: float = half_b.z
 	var diff := Vector2(pos_b.x - pos_a.x, pos_b.z - pos_a.z)
-	var axes: Array[Vector2] = [ax_r, ax_f, bx_r, bx_f]
-	for axis: Vector2 in axes:
+	for axis: Vector2 in [ax_r, ax_f, bx_r, bx_f]:
 		var proj_a: float = absf(axis.dot(ax_r)) * ha_x + absf(axis.dot(ax_f)) * ha_z
-		var proj_b: float = absf(axis.dot(bx_r)) * hb_x + absf(axis.dot(bx_f)) * hb_z
+		var proj_b: float = absf(axis.dot(bx_r)) * half_b.x + absf(axis.dot(bx_f)) * half_b.z
 		if absf(diff.dot(axis)) > proj_a + proj_b:
 			return false
 	return true
@@ -237,45 +193,48 @@ static func check_place_refinery(is_commander: bool, pos: Vector3, bounds: AABB,
 		return "Place Refineries on a green Resource Node."
 	if is_node_occupied(node_idx, buildings):
 		return "That Resource Node already has a Refinery."
-	if team_resources < REFINERY_COST:
-		return "Need %d more team resources to place a Refinery (cost %d, have %d)." % [REFINERY_COST - team_resources, REFINERY_COST, team_resources]
+	var cost: int = GameDefs.buildings().refinery.cost
+	if team_resources < cost:
+		return "Need %d more team resources to place a Refinery (cost %d, have %d)." % [cost - team_resources, cost, team_resources]
 	return ""
 
 
 static func check_place_factory(is_commander: bool, pos: Vector3, yaw: float, bounds: AABB, buildings: Array[Building], team: int, team_resources: int, forbidden_points: Array[Vector3], forbidden_radii: PackedFloat32Array) -> String:
+	var bd: BuildingDefs = GameDefs.buildings()
+	var f: BuildingDefs.BuildingSpec = bd.factory
+	var max_fac: int = GameDefs.economy().max_factories_per_team
 	if not is_commander:
 		return "Only the Commander can place buildings. Walk to your Command Vehicle and press C."
-	if not (is_finite(pos.x) and is_finite(pos.y) and is_finite(pos.z) and is_finite(yaw)) or absf(yaw) > MAX_RAW_YAW:
+	if not (is_finite(pos.x) and is_finite(pos.y) and is_finite(pos.z) and is_finite(yaw)) or absf(yaw) > bd.max_raw_yaw:
 		return "Invalid building position."
 	var clean_yaw: float = normalize_yaw(yaw)
-	if team_factory_count(team, buildings) >= MAX_FACTORIES_PER_TEAM:
-		return "Your team already has the maximum number of Vehicle Factories (%d)." % MAX_FACTORIES_PER_TEAM
-	if team_resources < FACTORY_COST:
-		return "Need %d more team resources to place a Vehicle Factory (cost %d, have %d)." % [FACTORY_COST - team_resources, FACTORY_COST, team_resources]
+	if team_factory_count(team, buildings) >= max_fac:
+		return "Your team already has the maximum number of Vehicle Factories (%d)." % max_fac
+	if team_resources < f.cost:
+		return "Need %d more team resources to place a Vehicle Factory (cost %d, have %d)." % [f.cost - team_resources, f.cost, team_resources]
+	var margin: float = bd.placement_margin
 	for pt: Vector3 in factory_sample_points(pos, clean_yaw):
-		if pt.x < bounds.position.x + PLACEMENT_MARGIN or pt.x > bounds.end.x - PLACEMENT_MARGIN \
-				or pt.z < bounds.position.z + PLACEMENT_MARGIN or pt.z > bounds.end.z - PLACEMENT_MARGIN:
+		if pt.x < bounds.position.x + margin or pt.x > bounds.end.x - margin \
+				or pt.z < bounds.position.z + margin or pt.z > bounds.end.z - margin:
 			return "Too close to the map edge for a Vehicle Factory."
-	# Check overlap against existing buildings AND exit lanes in both directions.
 	var b := Basis(Vector3.UP, clean_yaw)
-	var exit_center: Vector3 = pos + b * Vector3(0.0, 0.0, -(FACTORY_HALF_EXTENTS.z + FACTORY_EXIT_LANE_LENGTH * 0.5))
-	var exit_half := Vector3(FACTORY_HALF_EXTENTS.x - 0.5, 2.0, FACTORY_EXIT_LANE_LENGTH * 0.5)
+	var exit_center: Vector3 = pos + b * Vector3(0.0, 0.0, -(f.half_extents.z + f.exit_lane_length * 0.5))
+	var exit_half := Vector3(f.half_extents.x - 0.5, 2.0, f.exit_lane_length * 0.5)
 	for existing: Building in buildings:
 		var eh: Vector3 = half_extents_of(existing.kind)
-		if footprints_overlap(pos, clean_yaw, FACTORY_HALF_EXTENTS, existing.pos, existing.yaw, eh, PLACEMENT_MARGIN):
+		if footprints_overlap(pos, clean_yaw, f.half_extents, existing.pos, existing.yaw, eh, margin):
 			return "Space is blocked by an existing %s." % name_of(existing.kind)
 		if footprints_overlap(exit_center, clean_yaw, exit_half, existing.pos, existing.yaw, eh, 0.5):
 			return "Factory exit would be blocked by an existing %s — rotate (R) or move it." % name_of(existing.kind)
 		if existing.kind == Kind.FACTORY:
 			var eb := Basis(Vector3.UP, existing.yaw)
-			var ex_exit: Vector3 = existing.pos + eb * Vector3(0.0, 0.0, -(FACTORY_HALF_EXTENTS.z + FACTORY_EXIT_LANE_LENGTH * 0.5))
-			if footprints_overlap(pos, clean_yaw, FACTORY_HALF_EXTENTS, ex_exit, existing.yaw, exit_half, 0.5):
+			var ex_exit: Vector3 = existing.pos + eb * Vector3(0.0, 0.0, -(f.half_extents.z + f.exit_lane_length * 0.5))
+			if footprints_overlap(pos, clean_yaw, f.half_extents, ex_exit, existing.yaw, exit_half, 0.5):
 				return "That would block an existing Vehicle Factory's exit lane."
-	# Keep clear of Command Vehicles, team spawns, and Resource Nodes.
 	for i: int in range(mini(forbidden_points.size(), forbidden_radii.size())):
 		var fp: Vector3 = forbidden_points[i]
 		var r: float = forbidden_radii[i]
-		if distance_to_footprint(fp, pos, clean_yaw, FACTORY_HALF_EXTENTS) < r:
+		if distance_to_footprint(fp, pos, clean_yaw, f.half_extents) < r:
 			return "Too close to a base structure, spawn pad, or Resource Node."
 		if distance_to_footprint(fp, exit_center, clean_yaw, exit_half) < r * 0.8:
 			return "Factory exit lane is blocked — rotate (R) or move it."
@@ -293,7 +252,7 @@ static func check_flat_ground(heights: PackedFloat32Array) -> String:
 	for h: float in heights:
 		lo = minf(lo, h)
 		hi = maxf(hi, h)
-	if hi - lo > MAX_GROUND_SLOPE_DIFF:
+	if hi - lo > GameDefs.buildings().max_ground_slope_diff:
 		return "Ground is too uneven here — pick a flatter spot."
 	return ""
 
@@ -304,16 +263,17 @@ static func step_build_progress(progress: float, kind: int, builder_count: int, 
 	return clampf(progress + float(builder_count) * delta / maxf(build_time_of(kind), 0.1), 0.0, 1.0)
 
 
-## Credits exactly REFINERY_PAYOUT once per REFINERY_INTERVAL_TICKS, ONLY after the Refinery is built.
-static func step_refinery_payout(b: Building, current_tick: int) -> int:
+## Credits refinery_payout once per payout interval, ONLY after the Refinery is built.
+static func step_refinery_payout(b: Building, current_tick: int, hz: int = TickConfig.SIM_TICK_HZ) -> int:
 	if b.kind != Kind.REFINERY or not b.built:
 		return 0
+	var interval: int = refinery_interval_ticks(hz)
 	if b.next_payout_tick < 0:
-		b.next_payout_tick = current_tick + REFINERY_INTERVAL_TICKS
+		b.next_payout_tick = current_tick + interval
 		return 0
 	if current_tick >= b.next_payout_tick:
-		b.next_payout_tick += REFINERY_INTERVAL_TICKS
-		return REFINERY_PAYOUT
+		b.next_payout_tick += interval
+		return GameDefs.economy().refinery_payout
 	return 0
 
 
@@ -330,6 +290,8 @@ static func check_buy_vehicle(
 	team_resources: int,
 	blocked_reason: String
 ) -> String:
+	var max_veh: int = GameDefs.economy().max_vehicles_per_team
+	var tank_cost: int = GameDefs.default_vehicle().cost
 	if not alive:
 		return "You can't buy a tank while dead."
 	if is_commander:
@@ -340,14 +302,14 @@ static func check_buy_vehicle(
 		return "Your team has no Vehicle Factory yet. Ask your Commander to place one."
 	if not same_team:
 		return "That Vehicle Factory belongs to the enemy team."
-	if distance > BUY_EDGE_RANGE:
+	if distance > GameDefs.buildings().buy_edge_range:
 		return "Walk closer to your Vehicle Factory to buy a tank (%d m away)." % roundi(distance)
 	if not factory_built:
 		return "Vehicle Factory is still under construction (%d%%). Build it to 100%% first." % roundi(factory_progress * 100.0)
-	if team_vehicle_count >= MAX_VEHICLES_PER_TEAM:
-		return "Your team already has the maximum number of tanks (%d)." % MAX_VEHICLES_PER_TEAM
-	if team_resources < TANK_COST:
-		return "Need %d more team resources to buy a tank (cost %d, have %d)." % [TANK_COST - team_resources, TANK_COST, team_resources]
+	if team_vehicle_count >= max_veh:
+		return "Your team already has the maximum number of tanks (%d)." % max_veh
+	if team_resources < tank_cost:
+		return "Need %d more team resources to buy a tank (cost %d, have %d)." % [tank_cost - team_resources, tank_cost, team_resources]
 	if blocked_reason != "":
 		return blocked_reason
 	return ""

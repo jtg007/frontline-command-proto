@@ -10,12 +10,8 @@ extends Node
 ## CPU rule: one fixed tick here steps every body from flat collections —
 ## bodies carry no scripts and there is no per-entity _physics_process.
 
-const KILL_Y: float = -25.0
-const RESPAWN_DELAY_TICKS: int = NetProtocol.TICK_RATE * 3
-const WAYPOINT_CHECK_INTERVAL_TICKS: int = 5
-const BUILD_PROGRESS_SYNC_TICKS: int = 3
-const VEHICLE_GRAVITY: float = 20.0
-const DRIVER_SEAT_OFFSET: Vector3 = Vector3(0.0, 1.4, 0.0)
+const WAYPOINT_CHECK_INTERVAL_SEC: float = 0.15
+const BUILD_PROGRESS_SYNC_SEC: float = 0.10
 
 
 class ServerPlayer:
@@ -62,7 +58,7 @@ var players: Dictionary[int, ServerPlayer] = {}
 var vehicles: Array[ServerVehicle] = []
 var commanders: PackedInt32Array = PackedInt32Array([0, 0])
 var waypoints: Array[TeamWaypoint] = [TeamWaypoint.new(), TeamWaypoint.new()]
-var team_resources: PackedInt32Array = PackedInt32Array([BuildRules.STARTING_RESOURCES, BuildRules.STARTING_RESOURCES])
+var team_resources: PackedInt32Array = PackedInt32Array([0, 0])
 var buildings: Array[BuildRules.Building] = []
 ## Diagnostics / CI: how many team-private messages each peer received, split by team.
 var waypoint_sends: Dictionary[int, PackedInt32Array] = {}
@@ -95,6 +91,9 @@ func start(args: LaunchArgs, net: NetBridge, world: Node3D) -> Error:
 	_net = net
 	_world = world
 	_start_msec = Time.get_ticks_msec()
+	if GameDefs.ensure_loaded() != OK:
+		return ERR_INVALID_DATA
+	team_resources = PackedInt32Array([GameDefs.economy().starting_resources, GameDefs.economy().starting_resources])
 	map = MapInfo.load_into(world)
 	if map == null:
 		return ERR_FILE_NOT_FOUND
@@ -118,7 +117,7 @@ func start(args: LaunchArgs, net: NetBridge, world: Node3D) -> Error:
 	net.debug_tail_requested.connect(_on_debug_tail_requested)
 
 	_ray.collision_mask = BodyFactory.LAYER_WORLD
-	events.add("SERVER", "%s on UDP port %d, map %s, max %d players" % [BuildInfo.watermark(), args.port, map.map_id, args.max_players])
+	events.add("SERVER", "%s on UDP port %d, map %s, max %d players, defs %s" % [BuildInfo.watermark(), args.port, map.map_id, args.max_players, GameDefs.get_manifest_hash().left(12)])
 	print("SERVER_READY port=%d" % args.port)
 	return OK
 
@@ -147,12 +146,12 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	_broadcast_notice("%s left the game." % p.name)
 
 
-func _on_hello(peer_id: int, protocol: int, build_id: String, player_name: String, team: int) -> void:
+func _on_hello(peer_id: int, protocol: int, build_id: String, player_name: String, team: int, manifest_hash: String) -> void:
 	if not _pending.has(peer_id):
 		return  # Already joined (or unknown peer): ignore repeated hellos.
 	_pending.erase(peer_id)
-	if protocol != NetProtocol.PROTOCOL_VERSION:
-		var reason: String = "Version mismatch: server runs protocol %d (build %s), you have protocol %d (build %s). Download the latest build." % [NetProtocol.PROTOCOL_VERSION, BuildInfo.build_id(), protocol, build_id]
+	var reason: String = NetProtocol.check_hello(protocol, build_id, manifest_hash, BuildInfo.build_id(), GameDefs.get_manifest_hash())
+	if reason != "":
 		events.add("REJECT", "peer %d: %s" % [peer_id, reason])
 		_net.send_reject(peer_id, reason)
 		get_tree().create_timer(0.5).timeout.connect(_kick.bind(peer_id))
@@ -170,7 +169,7 @@ func _on_hello(peer_id: int, protocol: int, build_id: String, player_name: Strin
 	if build_id != BuildInfo.build_id():
 		events.add("WARN", "%s joined with build %s (server %s)" % [p.name, build_id, BuildInfo.build_id()])
 	events.add("JOIN", "%s (peer %d) joined %s" % [p.name, peer_id, Teams.name_of(p.team)])
-	_net.send_welcome(peer_id, p.team, BuildInfo.build_id(), map.map_id, tick)
+	_net.send_welcome(peer_id, p.team, BuildInfo.build_id(), map.map_id, tick, GameDefs.get_manifest_hash())
 	_send_waypoint_to(peer_id, p.team)
 	_send_economy_to(peer_id, p.team)
 	_send_buildings_to(peer_id)
@@ -338,9 +337,9 @@ func _do_place_refinery(p: ServerPlayer, pos: Vector3) -> String:
 	var node_idx: int = BuildRules.nearest_resource_node(pos, map.resource_nodes)
 	var b_pos: Vector3 = _ground_point(map.resource_nodes[node_idx])
 	for v: ServerVehicle in vehicles:
-		if BuildRules.distance_to_footprint(v.body.global_position, b_pos, 0.0, BuildRules.REFINERY_HALF_EXTENTS) < 2.8:
+		if BuildRules.distance_to_footprint(v.body.global_position, b_pos, 0.0, GameDefs.buildings().refinery.half_extents) < 2.8:
 			return "Clear the tank off the Resource Node before placing a Refinery."
-	team_resources[p.team] -= BuildRules.REFINERY_COST
+	team_resources[p.team] -= BuildRules.cost_of(BuildRules.Kind.REFINERY)
 	var b := BuildRules.Building.new()
 	b.id = _next_building_id
 	_next_building_id += 1
@@ -358,10 +357,10 @@ func _do_place_refinery(p: ServerPlayer, pos: Vector3) -> String:
 	body.position = b.pos
 	_world.add_child(body)
 	_building_bodies[b.id] = body
-	events.add("BUILD", "%s placed Refinery #%d on node %d (-%d res, balance %d)" % [p.name, b.id, node_idx, BuildRules.REFINERY_COST, team_resources[p.team]], p.team)
+	events.add("BUILD", "%s placed Refinery #%d on node %d (-%d res, balance %d)" % [p.name, b.id, node_idx, BuildRules.cost_of(BuildRules.Kind.REFINERY), team_resources[p.team]], p.team)
 	_broadcast_economy(p.team)
 	_broadcast_buildings()
-	_broadcast_team_notice(p.team, "%s placed a Refinery blueprint (-%d res). Walk up and hold LMB or F to build it." % [p.name, BuildRules.REFINERY_COST])
+	_broadcast_team_notice(p.team, "%s placed a Refinery blueprint (-%d res). Walk up and hold LMB or F to build it." % [p.name, BuildRules.cost_of(BuildRules.Kind.REFINERY)])
 	return ""
 
 
@@ -382,7 +381,7 @@ func _do_place_factory(p: ServerPlayer, pos: Vector3, yaw: float) -> String:
 	reason = _check_factory_placement_clearance(b_pos, clean_yaw)
 	if reason != "":
 		return reason
-	team_resources[p.team] -= BuildRules.FACTORY_COST
+	team_resources[p.team] -= BuildRules.cost_of(BuildRules.Kind.FACTORY)
 	var b := BuildRules.Building.new()
 	b.id = _next_building_id
 	_next_building_id += 1
@@ -399,10 +398,10 @@ func _do_place_factory(p: ServerPlayer, pos: Vector3, yaw: float) -> String:
 	body.transform = Transform3D(Basis(Vector3.UP, clean_yaw), b_pos)
 	_world.add_child(body)
 	_building_bodies[b.id] = body
-	events.add("BUILD", "%s placed Vehicle Factory #%d at (%.1f, %.1f, %.1f) yaw %.2f (-%d res, balance %d)" % [p.name, b.id, b_pos.x, b_pos.y, b_pos.z, clean_yaw, BuildRules.FACTORY_COST, team_resources[p.team]], p.team)
+	events.add("BUILD", "%s placed Vehicle Factory #%d at (%.1f, %.1f, %.1f) yaw %.2f (-%d res, balance %d)" % [p.name, b.id, b_pos.x, b_pos.y, b_pos.z, clean_yaw, BuildRules.cost_of(BuildRules.Kind.FACTORY), team_resources[p.team]], p.team)
 	_broadcast_economy(p.team)
 	_broadcast_buildings()
-	_broadcast_team_notice(p.team, "%s placed a Vehicle Factory blueprint (-%d res). Walk up and hold LMB or F to build it." % [p.name, BuildRules.FACTORY_COST])
+	_broadcast_team_notice(p.team, "%s placed a Vehicle Factory blueprint (-%d res). Walk up and hold LMB or F to build it." % [p.name, BuildRules.cost_of(BuildRules.Kind.FACTORY)])
 	return ""
 
 
@@ -413,7 +412,7 @@ func _do_buy_vehicle(p: ServerPlayer, target_id: int) -> String:
 		var candidate: BuildRules.Building = _building_by_id(target_id)
 		if candidate != null and candidate.kind == BuildRules.Kind.FACTORY:
 			factory = candidate
-			dist = BuildRules.distance_to_footprint(p.body.global_position, factory.pos, factory.yaw, BuildRules.FACTORY_HALF_EXTENTS)
+			dist = BuildRules.distance_to_footprint(p.body.global_position, factory.pos, factory.yaw, GameDefs.buildings().factory.half_extents)
 	else:
 		# Prefer the nearest own-team Factory; fall back to any Factory so enemy refusal is clear.
 		for pass_idx: int in range(2):
@@ -422,7 +421,7 @@ func _do_buy_vehicle(p: ServerPlayer, target_id: int) -> String:
 					continue
 				if pass_idx == 0 and b.team != p.team:
 					continue
-				var d: float = BuildRules.distance_to_footprint(p.body.global_position, b.pos, b.yaw, BuildRules.FACTORY_HALF_EXTENTS)
+				var d: float = BuildRules.distance_to_footprint(p.body.global_position, b.pos, b.yaw, GameDefs.buildings().factory.half_extents)
 				if d < dist:
 					factory = b
 					dist = d
@@ -448,13 +447,13 @@ func _do_buy_vehicle(p: ServerPlayer, target_id: int) -> String:
 	)
 	if reason != "":
 		return reason
-	team_resources[p.team] -= BuildRules.TANK_COST
+	team_resources[p.team] -= GameDefs.default_vehicle().cost
 	var spawn_xf: Transform3D = BuildRules.factory_spawn_transform(factory.pos, factory.yaw)
 	var v: ServerVehicle = _spawn_vehicle(p.team, spawn_xf)
 	tank_purchases[p.team] += 1
-	events.add("BUY", "%s bought tank #%d at Factory #%d (-%d res, balance %d)" % [p.name, v.id, factory.id, BuildRules.TANK_COST, team_resources[p.team]], p.team)
+	events.add("BUY", "%s bought tank #%d at Factory #%d (-%d res, balance %d)" % [p.name, v.id, factory.id, GameDefs.default_vehicle().cost, team_resources[p.team]], p.team)
 	_broadcast_economy(p.team)
-	_broadcast_team_notice(p.team, "%s bought a tank (-%d res). Walk up and press E to drive." % [p.name, BuildRules.TANK_COST])
+	_broadcast_team_notice(p.team, "%s bought a tank (-%d res). Walk up and press E to drive." % [p.name, GameDefs.default_vehicle().cost])
 	return ""
 
 
@@ -492,8 +491,8 @@ func _exit_vehicle(p: ServerPlayer) -> void:
 ## Left side, right side, rear, front — first spot with room for a standing player.
 func _find_exit_spot(v: ServerVehicle) -> Vector3:
 	var shape := CapsuleShape3D.new()
-	shape.radius = BodyFactory.PLAYER_RADIUS
-	shape.height = BodyFactory.PLAYER_HEIGHT
+	shape.radius = GameDefs.infantry().capsule_radius
+	shape.height = GameDefs.infantry().capsule_height
 	var q := PhysicsShapeQueryParameters3D.new()
 	q.shape = shape
 	q.collision_mask = BodyFactory.LAYER_WORLD | BodyFactory.LAYER_VEHICLES | BodyFactory.LAYER_PLAYERS
@@ -502,7 +501,7 @@ func _find_exit_spot(v: ServerVehicle) -> Vector3:
 	var offsets: Array[Vector3] = [Vector3(-3.0, 0, 0), Vector3(3.0, 0, 0), Vector3(0, 0, 4.5), Vector3(0, 0, -4.5)]
 	for off: Vector3 in offsets:
 		var spot: Vector3 = _ground_point(v.body.global_position + b * off + Vector3.UP * 0.5)
-		q.transform = Transform3D(Basis(), spot + Vector3.UP * (BodyFactory.PLAYER_HEIGHT * 0.5 + 0.05))
+		q.transform = Transform3D(Basis(), spot + Vector3.UP * (GameDefs.infantry().capsule_height * 0.5 + 0.05))
 		if space.intersect_shape(q, 1).is_empty():
 			return spot
 	return v.body.global_position + Vector3.UP * 3.0
@@ -519,9 +518,9 @@ func _physics_process(delta: float) -> void:
 	_step_vehicles(delta)
 	_step_buildings(delta)
 	_step_respawns()
-	if tick % WAYPOINT_CHECK_INTERVAL_TICKS == 0:
+	if tick % TickConfig.seconds_to_ticks(WAYPOINT_CHECK_INTERVAL_SEC) == 0:
 		_check_waypoints_reached()
-	if tick % NetProtocol.SNAPSHOT_INTERVAL_TICKS == 0:
+	if tick % TickConfig.SNAPSHOT_INTERVAL_TICKS == 0:
 		_broadcast_snapshots()
 	_drop_silent_peers()
 	_check_test_exit()
@@ -535,7 +534,7 @@ func _step_players(delta: float) -> void:
 		var b: CharacterBody3D = p.body
 		b.velocity = PlayerMotor.compute_velocity(b.velocity, p.move, p.yaw, b.is_on_floor(), (p.buttons & NetProtocol.BUTTON_JUMP) != 0, delta)
 		b.move_and_slide()
-		if b.global_position.y < KILL_Y:
+		if b.global_position.y < GameDefs.infantry().kill_y:
 			_kill(p, "fell out of the world")
 
 
@@ -552,22 +551,22 @@ func _step_vehicles(delta: float) -> void:
 		var b: CharacterBody3D = v.body
 		b.rotation = Vector3(0.0, v.yaw, 0.0)
 		var fwd: Vector3 = PlayerMotor.forward(v.yaw)
-		var vy: float = 0.0 if b.is_on_floor() else b.velocity.y - VEHICLE_GRAVITY * delta
+		var vy: float = 0.0 if b.is_on_floor() else b.velocity.y - GameDefs.default_vehicle().gravity * delta
 		b.velocity = fwd * v.speed + Vector3.UP * vy
 		b.move_and_slide()
 		# Hitting a wall bleeds speed instead of silently storing it.
 		var real_fwd: float = b.get_real_velocity().dot(fwd)
 		if absf(real_fwd) < absf(v.speed) - 0.5:
 			v.speed = real_fwd
-		_update_suspension(v)
-		if b.global_position.y < KILL_Y:
+		_update_suspension(v, delta)
+		if b.global_position.y < GameDefs.infantry().kill_y:
 			_reset_vehicle(v)
 		if v.driver != 0 and players.has(v.driver):
-			players[v.driver].body.global_position = b.global_position + DRIVER_SEAT_OFFSET
+			players[v.driver].body.global_position = b.global_position + GameDefs.default_vehicle().driver_seat_offset
 
 
 ## Four corner rays -> hull pitch/roll and hull height (the "raycast" in raycast vehicle).
-func _update_suspension(v: ServerVehicle) -> void:
+func _update_suspension(v: ServerVehicle, delta: float) -> void:
 	var space: PhysicsDirectSpaceState3D = v.body.get_world_3d().direct_space_state
 	var b := Basis(Vector3.UP, v.yaw)
 	var origin: Vector3 = v.body.global_position
@@ -575,8 +574,8 @@ func _update_suspension(v: ServerVehicle) -> void:
 	var sum: float = 0.0
 	for off: Vector3 in TankSuspension.corner_offsets():
 		var p: Vector3 = origin + b * off
-		_ray.from = p + Vector3.UP * TankSuspension.RAY_UP
-		_ray.to = p - Vector3.UP * TankSuspension.RAY_DOWN
+		_ray.from = p + Vector3.UP * GameDefs.default_vehicle().suspension.ray_up
+		_ray.to = p - Vector3.UP * GameDefs.default_vehicle().suspension.ray_down
 		var hit: Dictionary = space.intersect_ray(_ray)
 		var h: float = origin.y
 		if not hit.is_empty():
@@ -585,9 +584,9 @@ func _update_suspension(v: ServerVehicle) -> void:
 		heights.append(h)
 		sum += h
 	var tilt: Vector2 = TankSuspension.tilt_from_heights(heights[0], heights[1], heights[2], heights[3])
-	v.pitch = lerpf(v.pitch, tilt.x, TankSuspension.SMOOTHING)
-	v.roll = lerpf(v.roll, tilt.y, TankSuspension.SMOOTHING)
-	v.hull_y = lerpf(v.hull_y, maxf(sum / 4.0, origin.y), 0.5)
+	v.pitch = TankSuspension.smooth_angle(v.pitch, tilt.x, delta)
+	v.roll = TankSuspension.smooth_angle(v.roll, tilt.y, delta)
+	v.hull_y = TankSuspension.smooth_height(v.hull_y, maxf(sum / 4.0, origin.y), delta)
 
 
 func _step_respawns() -> void:
@@ -652,7 +651,7 @@ func _step_buildings(delta: float) -> void:
 	if completed_any:
 		_broadcast_buildings()
 		_buildings_dirty = false
-	elif _buildings_dirty and tick % BUILD_PROGRESS_SYNC_TICKS == 0:
+	elif _buildings_dirty and tick % TickConfig.seconds_to_ticks(BUILD_PROGRESS_SYNC_SEC) == 0:
 		_broadcast_buildings()
 		_buildings_dirty = false
 
@@ -663,19 +662,19 @@ func _complete_building(b: BuildRules.Building) -> void:
 	if _building_bodies.has(b.id):
 		BodyFactory.set_building_collision(_building_bodies[b.id], true)
 	if b.kind == BuildRules.Kind.REFINERY:
-		b.next_payout_tick = tick + BuildRules.REFINERY_INTERVAL_TICKS
+		b.next_payout_tick = tick + BuildRules.refinery_interval_ticks()
 		_nudge_entities_out_of_refinery(b)
 		_broadcast_economy(b.team)
-		_broadcast_team_notice(b.team, "Refinery complete — earning +%d res every %d s." % [BuildRules.REFINERY_PAYOUT, roundi(BuildRules.payout_interval_sec())])
+		_broadcast_team_notice(b.team, "Refinery complete — earning +%d res every %d s." % [GameDefs.economy().refinery_payout, roundi(BuildRules.payout_interval_sec())])
 	elif b.kind == BuildRules.Kind.FACTORY:
 		_nudge_entities_out_of_factory_walls(b)
-		_broadcast_team_notice(b.team, "Vehicle Factory complete — walk up and press B to buy a tank (%d res)." % BuildRules.TANK_COST)
+		_broadcast_team_notice(b.team, "Vehicle Factory complete — walk up and press B to buy a tank (%d res)." % GameDefs.default_vehicle().cost)
 	events.add("BUILD", "%s #%d completed for %s" % [BuildRules.name_of(b.kind), b.id, Teams.name_of(b.team)], b.team)
 
 
 func _nearest_unbuilt_for(p: ServerPlayer) -> BuildRules.Building:
 	var best: BuildRules.Building = null
-	var best_d: float = BuildRules.BUILD_EDGE_RANGE
+	var best_d: float = GameDefs.infantry().build_edge_range
 	for b: BuildRules.Building in buildings:
 		if b.built or b.team != p.team:
 			continue
@@ -691,12 +690,12 @@ func _nudge_entities_out_of_refinery(b: BuildRules.Building) -> void:
 		var p: ServerPlayer = players[peer_id]
 		if not p.alive or p.is_commander or p.vehicle_id != 0:
 			continue
-		var candidate: Vector3 = BuildRules.nudge_outside_footprint(p.body.global_position, b.pos, b.yaw, BuildRules.REFINERY_HALF_EXTENTS)
+		var candidate: Vector3 = BuildRules.nudge_outside_footprint(p.body.global_position, b.pos, b.yaw, GameDefs.buildings().refinery.half_extents)
 		if not candidate.is_equal_approx(p.body.global_position):
 			p.body.global_position = _safe_player_spot(candidate, b.pos + Vector3.UP * 4.5)
 	for v: ServerVehicle in vehicles:
-		if BuildRules.distance_to_footprint(v.body.global_position, b.pos, b.yaw, BuildRules.REFINERY_HALF_EXTENTS) < 3.4:
-			v.body.global_position = BuildRules.nudge_outside_footprint(v.body.global_position, b.pos, b.yaw, BuildRules.REFINERY_HALF_EXTENTS, 3.6)
+		if BuildRules.distance_to_footprint(v.body.global_position, b.pos, b.yaw, GameDefs.buildings().refinery.half_extents) < 3.4:
+			v.body.global_position = BuildRules.nudge_outside_footprint(v.body.global_position, b.pos, b.yaw, GameDefs.buildings().refinery.half_extents, 3.6)
 			v.speed = 0.0
 			v.body.velocity = Vector3.ZERO
 
@@ -750,16 +749,16 @@ func _nudge_entities_out_of_factory_walls(b: BuildRules.Building) -> void:
 
 func _safe_player_spot(preferred: Vector3, fallback: Vector3) -> Vector3:
 	var shape := CapsuleShape3D.new()
-	shape.radius = BodyFactory.PLAYER_RADIUS
-	shape.height = BodyFactory.PLAYER_HEIGHT
+	shape.radius = GameDefs.infantry().capsule_radius
+	shape.height = GameDefs.infantry().capsule_height
 	var q := PhysicsShapeQueryParameters3D.new()
 	q.shape = shape
 	q.collision_mask = BodyFactory.LAYER_WORLD | BodyFactory.LAYER_VEHICLES
 	var space: PhysicsDirectSpaceState3D = _world.get_world_3d().direct_space_state
-	q.transform = Transform3D(Basis(), preferred + Vector3.UP * (BodyFactory.PLAYER_HEIGHT * 0.5 + 0.05))
+	q.transform = Transform3D(Basis(), preferred + Vector3.UP * (GameDefs.infantry().capsule_height * 0.5 + 0.05))
 	if space.intersect_shape(q, 1).is_empty():
 		return preferred
-	q.transform = Transform3D(Basis(), fallback + Vector3.UP * (BodyFactory.PLAYER_HEIGHT * 0.5 + 0.05))
+	q.transform = Transform3D(Basis(), fallback + Vector3.UP * (GameDefs.infantry().capsule_height * 0.5 + 0.05))
 	if space.intersect_shape(q, 1).is_empty():
 		return fallback
 	return fallback + Vector3.UP * 2.0
@@ -769,7 +768,7 @@ func _check_factory_placement_clearance(pos: Vector3, yaw: float) -> String:
 	var space: PhysicsDirectSpaceState3D = _world.get_world_3d().direct_space_state
 	var rot := Basis(Vector3.UP, yaw)
 	var hull := BoxShape3D.new()
-	hull.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0, 5.4, BuildRules.FACTORY_HALF_EXTENTS.z * 2.0)
+	hull.size = Vector3(GameDefs.buildings().factory.half_extents.x * 2.0, 5.4, GameDefs.buildings().factory.half_extents.z * 2.0)
 	var q := PhysicsShapeQueryParameters3D.new()
 	q.shape = hull
 	q.collision_mask = BodyFactory.LAYER_WORLD | BodyFactory.LAYER_VEHICLES
@@ -777,10 +776,10 @@ func _check_factory_placement_clearance(pos: Vector3, yaw: float) -> String:
 	if not space.intersect_shape(q, 1).is_empty():
 		return "Space is blocked — move the Factory to clear ground."
 	var exit_box := BoxShape3D.new()
-	exit_box.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0 - 1.2, 3.0, BuildRules.FACTORY_EXIT_LANE_LENGTH)
+	exit_box.size = Vector3(GameDefs.buildings().factory.half_extents.x * 2.0 - 1.2, 3.0, GameDefs.buildings().factory.exit_lane_length)
 	q.shape = exit_box
 	q.collision_mask = BodyFactory.LAYER_WORLD
-	var exit_offset: Vector3 = rot * Vector3(0.0, 1.85, -(BuildRules.FACTORY_HALF_EXTENTS.z + BuildRules.FACTORY_EXIT_LANE_LENGTH * 0.5))
+	var exit_offset: Vector3 = rot * Vector3(0.0, 1.85, -(GameDefs.buildings().factory.half_extents.z + GameDefs.buildings().factory.exit_lane_length * 0.5))
 	q.transform = Transform3D(rot, pos + exit_offset)
 	if not space.intersect_shape(q, 1).is_empty():
 		return "Factory exit would be blocked by an obstacle — rotate (R) or move it."
@@ -823,7 +822,7 @@ func _check_waypoints_reached() -> void:
 			var p: ServerPlayer = players[peer_id]
 			if p.team != team or not p.alive or p.is_commander:
 				continue
-			if _flat_distance(p.body.global_position, w.pos) <= OrderRules.WAYPOINT_REACHED_RADIUS:
+			if _flat_distance(p.body.global_position, w.pos) <= GameDefs.infantry().waypoint_reached_radius:
 				w.reached = true
 				var how: String = "in the tank" if p.vehicle_id != 0 else "on foot"
 				events.add("ORDER", "waypoint #%d reached by %s %s" % [w.serial, p.name, how], team)
@@ -983,7 +982,7 @@ func _respawn(p: ServerPlayer) -> void:
 func _kill(p: ServerPlayer, why: String) -> void:
 	_leave_seats(p)
 	p.alive = false
-	p.respawn_at_tick = tick + RESPAWN_DELAY_TICKS
+	p.respawn_at_tick = tick + TickConfig.seconds_to_ticks(GameDefs.infantry().respawn_delay_sec)
 	BodyFactory.set_player_collision(p.body, false)
 	p.body.velocity = Vector3.ZERO
 	events.add("DEATH", "%s died (%s)" % [p.name, why], p.team)

@@ -29,8 +29,8 @@ static func built_at() -> String:
 	return _built_at
 
 
-static func watermark() -> String:
-	return "%s · build %s · protocol %d" % [GAME_NAME, build_id(), NetProtocol.PROTOCOL_VERSION]
+static func watermark(protocol_version: int = ProtocolMeta.PROTOCOL_VERSION) -> String:
+	return "%s · build %s · protocol %d" % [GAME_NAME, build_id(), protocol_version]
 
 
 static func _ensure_loaded() -> void:

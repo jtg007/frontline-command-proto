@@ -2,23 +2,18 @@ class_name Teams
 extends RefCounted
 ## Two placeholder sides until the community names the factions.
 
-const NONE: int = -1
-const COUNT: int = 2
-const BLUE: int = 0
-const RED: int = 1
+const NONE: int = TeamIds.NONE
+const COUNT: int = TeamIds.COUNT
+const BLUE: int = TeamIds.BLUE
+const RED: int = TeamIds.RED
 
 
 static func is_valid(team: int) -> bool:
-	return team >= 0 and team < COUNT
+	return TeamIds.is_valid(team)
 
 
 static func name_of(team: int) -> String:
-	match team:
-		BLUE:
-			return "Blue"
-		RED:
-			return "Red"
-	return "Unassigned"
+	return TeamIds.name_of(team)
 
 
 static func color_of(team: int) -> Color:
@@ -36,12 +31,7 @@ static func other(team: int) -> int:
 
 ## "0"/"blue"/"1"/"red" -> team id; anything else (e.g. "auto") -> NONE.
 static func parse_team(text: String) -> int:
-	match text.strip_edges().to_lower():
-		"0", "blue":
-			return BLUE
-		"1", "red":
-			return RED
-	return NONE
+	return TeamIds.parse(text)
 
 
 ## Smallest team wins; ties go to Blue.

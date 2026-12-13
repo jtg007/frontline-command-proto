@@ -86,7 +86,7 @@ func _commander() -> void:
 		"join":
 			if _sees_players(5) and game.economy_log.size() >= 1:
 				_check("A_sees_all_clients", true)
-				_check("D_initial_balance_exact", game.team_resources == BuildRules.STARTING_RESOURCES)
+				_check("D_initial_balance_exact", game.team_resources == GameDefs.economy().starting_resources)
 				_go("walk_to_post")
 		"walk_to_post":
 			if _walk_to(game.map.command_posts[game.my_team], 5.0):
@@ -106,13 +106,13 @@ func _commander() -> void:
 				var r: Array = _results[_req_id]
 				var accepted: bool = r[0]
 				var msg: String = r[1]
-				_check("E_insufficient_funds_factory_refused", not accepted and msg.contains("Need") and game.team_resources == BuildRules.STARTING_RESOURCES)
+				_check("E_insufficient_funds_factory_refused", not accepted and msg.contains("Need") and game.team_resources == GameDefs.economy().starting_resources)
 				notes.append("poor factory refusal: %s" % msg)
 				# Step D gate: place Refinery on home Resource Node.
 				_req_id = game.request_action(NetProtocol.Action.PLACE_REFINERY, game.map.resource_nodes[0])
 				_go("check_place_refinery")
 		"check_place_refinery":
-			if _results.has(_req_id) and game.team_resources == BuildRules.STARTING_RESOURCES - BuildRules.REFINERY_COST:
+			if _results.has(_req_id) and game.team_resources == GameDefs.economy().starting_resources - BuildRules.cost_of(BuildRules.Kind.REFINERY):
 				var r: Array = _results[_req_id]
 				var accepted: bool = r[0]
 				_check("D_refinery_placed_balance_exact", accepted and game.team_resources == 50)
@@ -136,14 +136,14 @@ func _commander() -> void:
 				_go("wait_for_factory_funds")
 		"wait_for_factory_funds":
 			# Wait until Refinery is built and has paid out up to >= FACTORY_COST, right after an economy tick.
-			if game.team_income >= BuildRules.REFINERY_PAYOUT and game.team_resources >= BuildRules.FACTORY_COST and _now() - _last_econ_time < 0.8:
+			if game.team_income >= GameDefs.economy().refinery_payout and game.team_resources >= BuildRules.cost_of(BuildRules.Kind.FACTORY) and _now() - _last_econ_time < 0.8:
 				_check("D_refinery_income_received", true)
 				_balance_before = game.team_resources
 				var site: Transform3D = game.map.factory_sites[game.my_team]
 				_req_id = game.request_action(NetProtocol.Action.PLACE_FACTORY, site.origin, site.basis.get_euler().y)
 				_go("check_place_factory")
 		"check_place_factory":
-			if _results.has(_req_id) and game.team_resources == _balance_before - BuildRules.FACTORY_COST:
+			if _results.has(_req_id) and game.team_resources == _balance_before - BuildRules.cost_of(BuildRules.Kind.FACTORY):
 				var r: Array = _results[_req_id]
 				var accepted: bool = r[0]
 				_check("E_factory_placed_balance_exact", accepted)
@@ -253,7 +253,7 @@ func _engineer() -> void:
 				game.bot_buttons = NetProtocol.BUTTON_BUILD
 		"wait_buy_funds":
 			# Wait until >= 400 res right after an economy tick so both duplicate-buy AND blocked-exit checks run with exact balances!
-			if game.team_resources >= BuildRules.TANK_COST * 2 and _now() - _last_econ_time < 0.8 and game.waypoint_serial >= 2:
+			if game.team_resources >= GameDefs.default_vehicle().cost * 2 and _now() - _last_econ_time < 0.8 and game.waypoint_serial >= 2:
 				var fac: BuildRules.Building = _own_building(BuildRules.Kind.FACTORY)
 				if fac == null:
 					return
@@ -266,7 +266,7 @@ func _engineer() -> void:
 			if _results.has(_req_id) and _elapsed() > 0.6:
 				var r: Array = _results[_req_id]
 				var accepted: bool = r[0]
-				var single_charge: bool = game.team_resources == _balance_before - BuildRules.TANK_COST
+				var single_charge: bool = game.team_resources == _balance_before - GameDefs.default_vehicle().cost
 				_check("F_duplicate_request_bought_once", accepted and single_charge and game.view.vehicles.size() == 1)
 				notes.append("dup buy: before=%d after=%d vehicles=%d" % [_balance_before, game.team_resources, game.view.vehicles.size()])
 				# Step F gate: while Tank #1 sits in the Factory bay (and we still have >= 200 res), a fresh buy must be REFUSED!
@@ -375,7 +375,7 @@ func _buyer() -> void:
 			if fac == null or tank1 == null:
 				return
 			# Wait until Tank #1 has driven > 20 m clear of the Factory AND team has >= 400 res -> both buyers fire together!
-			if _flat(tank1.pos, fac.pos) > 20.0 and game.team_resources >= BuildRules.TANK_COST * 2:
+			if _flat(tank1.pos, fac.pos) > 20.0 and game.team_resources >= GameDefs.default_vehicle().cost * 2:
 				_req_id = game.request_action(NetProtocol.Action.BUY_VEHICLE, Vector3.ZERO, 0.0, fac.id)
 				_go("check_concurrent_buy")
 		"check_concurrent_buy":

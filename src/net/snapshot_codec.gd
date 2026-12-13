@@ -1,6 +1,6 @@
 class_name SnapshotCodec
 extends RefCounted
-## Compact binary snapshot format (server -> client, 15 Hz, unreliable sequenced).
+## Compact binary snapshot format (server -> client, TickConfig.SNAPSHOT_HZ, unreliable sequenced).
 ##
 ## Header: magic u8 · tick u32 · ack_input_seq u32 · player_count u8 · vehicle_count u8
 ## Player:  id s32 · team u8 · flags u8 · pos 3×f32 · yaw f32 · pitch f32         (26 bytes)
@@ -52,7 +52,7 @@ class Snapshot:
 	var vehicles: Dictionary[int, VehicleSnap] = {}
 
 	func time_sec() -> float:
-		return float(tick) / NetProtocol.TICK_RATE
+		return TickConfig.ticks_to_seconds(tick)
 
 
 ## Encodes the part shared by all recipients once per tick.

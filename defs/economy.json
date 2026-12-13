@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "starting_resources": 150,
+  "refinery_payout": 50,
+  "refinery_payout_interval_sec": 3.0,
+  "max_factories_per_team": 2,
+  "max_vehicles_per_team": 4
+}

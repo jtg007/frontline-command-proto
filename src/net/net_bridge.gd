@@ -8,13 +8,13 @@ extends Node
 ##           1 input (unreliable sequenced) · 2 snapshots (unreliable sequenced).
 
 # ---- client -> server --------------------------------------------------------
-signal hello_received(peer_id: int, protocol: int, build_id: String, player_name: String, team: int)
+signal hello_received(peer_id: int, protocol: int, build_id: String, player_name: String, team: int, manifest_hash: String)
 signal input_received(peer_id: int, seq: int, move: Vector2, yaw: float, pitch: float, buttons: int)
 signal action_received(peer_id: int, request_id: int, action: int, pos: Vector3, yaw: float, target_id: int)
 signal debug_tail_requested(peer_id: int, bug_id: String)
 
 # ---- server -> client --------------------------------------------------------
-signal welcomed(my_id: int, team: int, server_build: String, map_id: String, tick: int)
+signal welcomed(my_id: int, team: int, server_build: String, map_id: String, tick: int, manifest_hash: String)
 signal rejected(reason: String)
 signal roster_received(entries: Array)
 signal snapshot_received(bytes: PackedByteArray)
@@ -28,8 +28,8 @@ signal debug_tail_received(bug_id: String, lines: PackedStringArray)
 
 # ============================ client-side senders ============================
 
-func send_hello(protocol: int, build_id: String, player_name: String, team: int) -> void:
-	_rpc_hello.rpc_id(1, protocol, build_id, player_name, team)
+func send_hello(protocol: int, build_id: String, player_name: String, team: int, manifest_hash: String) -> void:
+	_rpc_hello.rpc_id(1, protocol, build_id, player_name, team, manifest_hash)
 
 
 func send_input(seq: int, move: Vector2, yaw: float, pitch: float, buttons: int) -> void:
@@ -46,8 +46,8 @@ func request_debug_tail(bug_id: String) -> void:
 
 # ============================ server-side senders ============================
 
-func send_welcome(peer_id: int, team: int, server_build: String, map_id: String, tick: int) -> void:
-	_rpc_welcome.rpc_id(peer_id, peer_id, team, server_build, map_id, tick)
+func send_welcome(peer_id: int, team: int, server_build: String, map_id: String, tick: int, manifest_hash: String) -> void:
+	_rpc_welcome.rpc_id(peer_id, peer_id, team, server_build, map_id, tick, manifest_hash)
 
 
 func send_reject(peer_id: int, reason: String) -> void:
@@ -90,9 +90,9 @@ func send_debug_tail(peer_id: int, bug_id: String, lines: PackedStringArray) -> 
 # client -> server
 
 @rpc("any_peer", "call_remote", "reliable", 0)
-func _rpc_hello(protocol: int, build_id: String, player_name: String, team: int) -> void:
+func _rpc_hello(protocol: int, build_id: String, player_name: String, team: int, manifest_hash: String) -> void:
 	if multiplayer.is_server():
-		hello_received.emit(multiplayer.get_remote_sender_id(), protocol, build_id, player_name, team)
+		hello_received.emit(multiplayer.get_remote_sender_id(), protocol, build_id, player_name, team, manifest_hash)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered", 1)
@@ -116,8 +116,8 @@ func _rpc_debug_tail_request(bug_id: String) -> void:
 # server -> client ("authority" = only the server may call these)
 
 @rpc("authority", "call_remote", "reliable", 0)
-func _rpc_welcome(my_id: int, team: int, server_build: String, map_id: String, tick: int) -> void:
-	welcomed.emit(my_id, team, server_build, map_id, tick)
+func _rpc_welcome(my_id: int, team: int, server_build: String, map_id: String, tick: int, manifest_hash: String) -> void:
+	welcomed.emit(my_id, team, server_build, map_id, tick, manifest_hash)
 
 
 @rpc("authority", "call_remote", "reliable", 0)

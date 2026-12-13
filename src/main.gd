@@ -3,6 +3,10 @@ extends Node
 ## (/root/Main/Net must exist on both for RPCs), then starts the right side.
 
 func _ready() -> void:
+	if GameDefs.ensure_loaded() != OK:
+		push_error("Startup aborted due to invalid game definitions.")
+		get_tree().quit(1)
+		return
 	var args: LaunchArgs = LaunchArgs.parse(OS.get_cmdline_user_args())
 	var net := NetBridge.new()
 	net.name = "Net"

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "placement": {
+    "node_snap_radius": 10.0,
+    "buy_edge_range": 6.5,
+    "placement_margin": 1.5,
+    "max_ground_slope_diff": 0.75,
+    "max_raw_yaw": 1000.0,
+    "forbidden_cp_radius": 6.0,
+    "forbidden_spawn_radius": 5.0,
+    "forbidden_node_radius": 4.5
+  },
+  "buildings": {
+    "refinery": {
+      "kind_id": 1,
+      "display_name": "Refinery",
+      "cost": 100,
+      "build_time_sec": 4.0,
+      "max_hp": 600.0,
+      "resistance_class": "BUILDING",
+      "half_extents": [3.0, 2.0, 3.0],
+      "requires_resource_node": true
+    },
+    "vehicle_factory": {
+      "kind_id": 2,
+      "display_name": "Vehicle Factory",
+      "cost": 300,
+      "build_time_sec": 5.0,
+      "max_hp": 1200.0,
+      "resistance_class": "BUILDING",
+      "half_extents": [5.0, 3.25, 7.25],
+      "requires_resource_node": false,
+      "exit_lane_length": 10.0,
+      "spawn_local": [0.0, 0.0, -1.0],
+      "vehicle_bay": {
+        "half_x": 4.2,
+        "z_min": -12.5,
+        "z_max": 6.0
+      },
+      "player_bay": {
+        "half_x": 2.8,
+        "z_min": -5.5,
+        "z_max": 3.5
+      }
+    }
+  }
+}

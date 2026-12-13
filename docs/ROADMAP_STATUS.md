@@ -5,11 +5,11 @@ Shared living status ledger for maintainers and coding agents (replaces the form
 
 | Field | Current Value |
 |---|---|
-| **Completed Stage** | **Stage 0B (`Etappe 0B`)** — Graphify knowledge graph, exact GDScript dependency scanner, ratchet architecture gate (`tools/check_architecture.py`) & `tools/dev_quality.sh` |
-| **Next Approved Stage** | **Stage 1 (`Etappe 1`)** — Behavior-preserving structural cut (flat server tick phases, `ActionOwner`, `TickConfig`, `defs/` + `manifest_hash`) |
-| **Playable Code Baseline** | **Steps A–F (Stage-1 Netcode Prototype)** — `30 Hz` sim / `15 Hz` snapshots / `120 ms` interpolation, economy, building placement, tank buy & rollout |
+| **Completed Stage** | **Stage 1A (`Etappe 1A`)** — One-way layer decoupling (`layer_couplings=0`), `TickConfig` (`tick_couplings=0`), schema-validated `defs/` + `src/defs/` + `manifest_hash` handshake, `build_rules.gd` under `350` lines |
+| **Next Approved Stage** | **Stage 1B / 1C (`Etappe 1B` / `Etappe 1C`)** — Central `ActionOwner`, flat server tick phases (`server_game.gd < 350` lines), and client input/mode decomposition |
+| **Playable Code Baseline** | **Steps A–F (Stage-1 Netcode Prototype)** — `30 Hz` sim / `15 Hz` snapshots / `120 ms` interpolation, economy, building placement, tank buy & rollout (100% behavior-invariant) |
 | **Human Playtest Gate** | **Playtest 2** ready on the Steps A–F build (`docs/PLAYTEST_2.md`, `docs/HOSTING.md`) |
-| **Engine & Wire Protocol** | Godot `4.7.2` stable · strictly typed GDScript · Jolt 3D Physics · ENet · `NetProtocol.PROTOCOL_VERSION = 2` |
+| **Engine & Wire Protocol** | Godot `4.7.2` stable · strictly typed GDScript · Jolt 3D Physics · ENet · `ProtocolMeta.PROTOCOL_VERSION = 3` + SHA-256 `manifest_hash` |
 
 ---
 
@@ -24,47 +24,36 @@ Shared living status ledger for maintainers and coding agents (replaces the form
 - **Step E · Rotatable Vehicle Factory:** Commander Factory blueprint placement (`[3]`, `R` rotates 45°, `300 res`) with live exit-lane ghost, server-authoritative OBB overlap, keep-out radius, ground-flatness, and physics obstacle clearance checks (`BuildRules`).
 - **Step F · Idempotent Tank Purchase & Rollout:** Infantry standing clear of the spawn bay beside a completed own-team Factory press `B` (`200 res`) to spawn a tank facing out the exit lane; `RequestLedger` prevents double-charge/double-spawn on packet retry, concurrent buys serialize atomically, and blocked bays/exit lanes refuse in plain English.
 
-### A.2 File Size Inventory & God-Class Risk Audit (`40` GDScript Files)
+### A.2 File Size Inventory & God-Class Risk Audit (`51` GDScript Files)
 
-Total repository code/test scripts: **40 `.gd` files**, **2 Python integration harnesses**, **3 shell scripts** (`6,627` total lines).
+Total repository scripts: **51 `.gd` files**, **4 `defs/*.json` files**, **2 Python integration harnesses**, **1 Python architecture gate + self-tests**, **3 shell scripts**.
 
 | File | Lines | Current Role & Architectural Assessment |
 |---|---:|---|
-| `src/server/server_game.gd` | **1,124** | **Acute God-Class Risk.** Bundles ENet lifecycle, auth/hello, rate-limiting, seat toggles, loose player flags, movement, suspension raycasts, building placement/clearance, economy payouts, unfiltered snapshots, `F8` logs, and CI JSON dumps. **Cut into orchestrator + 7 flat tick phases in Stage 1.** |
-| `src/client/client_game.gd` | **993** | **Acute God-Class Risk.** Bundles ENet client + local server spawning, mode derivation, raw keyboard/mouse handling, 4 camera modes, placement ghost raycasts, HUD string formatting, `F8` bug export, and bot hooks. **Decompose across Stages 1–2 (`ActionOwner`, predictor, camera rig, ghost controller).** |
+| `src/server/server_game.gd` | **1,123** | **Acute God-Class Risk.** Bundles ENet lifecycle, auth/hello, rate-limiting, seat toggles, loose player flags, movement, suspension raycasts, building placement/clearance, economy payouts, unfiltered snapshots, `F8` logs, and CI JSON dumps. **Cut into orchestrator + 7 flat tick phases in Stage 1B.** |
+| `src/client/client_game.gd` | **992** | **Acute God-Class Risk.** Bundles ENet client + local server spawning, mode derivation, raw keyboard/mouse handling, 4 camera modes, placement ghost raycasts, HUD string formatting, `F8` bug export, and bot hooks. **Decompose across Stages 1C–2 (`ActionOwner`, predictor, camera rig, ghost controller).** |
 | `src/client/playtest2_bot.gd` | **525** | Headless client E2E test bot for Steps D–F (Commander, Engineer, 2 concurrent Buyers, Red Spy). |
-| `src/rules/build_rules.gd` | **371** | Pure building/economy/purchase validation; currently embeds hardcoded building/tank constants (`defs/` migration in Stage 1). |
 | `src/client/bot_brain.gd` | **359** | Headless client E2E test bot for Steps A–C (Commander, Driver reconnect/rollout, Red Spy). |
-| `src/client/hud.gd` | **282** | Procedural HUD + `WaypointIndicator` + Commander bar + pause menu. Keep new UI screens (Tank Customizer, Minimap, Tech Tree, Squads) in separate sub-panel classes. |
+| `src/rules/build_rules.gd` | **333** | Pure building/economy/purchase validation backed by `GameDefs` + `TickConfig` (removed from oversized ratchet overrides in Stage 1A). |
+| `src/client/hud.gd` | **284** | Procedural HUD + `WaypointIndicator` + Commander bar + pause menu. Keep new UI screens (Tank Customizer, Minimap, Tech Tree, Squads) in separate sub-panel classes. |
 | `tools/build_greybox_map.gd` | **248** | Procedural generator for `maps/greybox_01/greybox_01.tscn` (currently bakes static CV placeholder boxes at `lines 99–105`). |
-| `src/client/visual_factory.gd` | **231** | Shared cached greybox meshes/materials for players, tanks, buildings, blueprints, ghosts, and waypoints. |
+| `src/client/visual_factory.gd` | **233** | Shared cached greybox meshes/materials for players, tanks, buildings, blueprints, ghosts, and waypoints. |
+| `src/defs/*` (6 files) | **21–193** | Schema-validated `GameDefs` registry (`def_schema.gd`, `economy_def.gd`, `building_defs.gd`, `vehicle_defs.gd`, `infantry_def.gd`, `game_defs.gd`) + canonical SHA-256 `manifest_hash`. |
 | `src/client/world_view.gd` | **182** | Central visual renderer for interpolated players/vehicles and synced buildings (currently labels enemy blueprints openly at `lines 129–130`). |
-| `src/net/net_bridge.gd` | **165** | Sole `@rpc` node (`ENet` channels `0`, `1`, `2`). Clean boundary — extend for Stage-2 `InputCommand`, `manifest_hash`, and `Ed25519` challenge. |
-| `src/client/join_menu.gd` | **158** | Join screen (`line 48` still displays static Playtest 1 subtitle text; update during Stage 1/UI touch). |
+| `src/net/net_bridge.gd` | **165** | Sole `@rpc` node (`ENet` channels `0`, `1`, `2`). Clean boundary — carries `manifest_hash` in `_rpc_hello`/`_rpc_welcome`; extend in Stage 2 for `InputCommand` and `Ed25519` challenge. |
+| `src/client/join_menu.gd` | **158** | Join screen (`line 48` still displays static Playtest 1 subtitle text; update during UI touch). |
 | `src/net/snapshot_codec.gd` | **143** | Fixed-width binary player (`26 B`) & vehicle (`35 B`) snapshot encoder/decoder (no `enter_view`/`leave_view` flags yet). |
 | `src/net/snapshot_buffer.gd` | **108** | Client interpolation clock & buffer (`120 ms` delay, no `enter_view` snap handling yet). |
-| *Remaining 27 `.gd` files* | **10–142** | Compact, focused `core/`, `sim/`, `rules/`, `world/`, and `tests/` scripts. |
+| *Remaining 32 `.gd` files* | **9–148** | Compact, focused `core/` (incl. `tick_config.gd`, `team_ids.gd`, `protocol_meta.gd`), `sim/`, `rules/`, `world/`, and `tests/` scripts. |
 
-### A.3 Complete Inventory of Hardcoded `30 Hz` / `15 Hz` / Per-Tick Locations
+### A.3 Tick-Rate & Clock Migration Status
 
-Every hardcoded tick-rate assumption found during the Stage 0A read-only audit, scheduled for replacement by `src/core/tick_config.gd` (Stage 1) and the `60 Hz / 30 Hz` clock upgrade (Stage 2):
+All **20** legacy per-tick / `30 Hz` couplings across GDScript (`server_game.gd`, `client_game.gd`, `net_protocol.gd`, `snapshot_codec.gd`, `build_rules.gd`, `tank_suspension.gd`, `test_sim.gd`, `test_snapshot_buffer.gd`) were resolved in **Stage 1A** via `src/core/tick_config.gd` (`TickConfig.seconds_to_ticks`, `TickConfig.ticks_to_seconds`, `TickConfig.exp_alpha`) and `defs/*.json` (`tick_couplings = 0`).
 
-| Location (`File:Line`) | Current IST Constant / Expression | Why It Breaks on `60 Hz` & Target Fix |
-|---|---|---|
-| `project.godot:35` | `common/physics_ticks_per_second=30` | Engine physics runs at `30 Hz`. Switch to `60` in **Stage 2** once all rules use `TickConfig`. |
-| `src/net/net_protocol.gd:13` | `const TICK_RATE: int = 30` | Couples protocol header to `30 Hz`. Delegate to `TickConfig.SIM_HZ` (**Stage 1**, raised to `60` in **Stage 2**). |
-| `src/net/net_protocol.gd:14` | `const SNAPSHOT_INTERVAL_TICKS: int = 2` (`15 Hz`) | Move to `TickConfig.SNAPSHOT_STRIDE_TICKS = 2` -> automatically yields **`30 Hz` snapshots** at `60 Hz` sim (**Stage 2**). |
-| `src/net/net_protocol.gd:15` | `const INTERP_DELAY_SEC: float = 0.12` (`120 ms`) | Tuned for `15 Hz` snapshots and currently delays even the **local** player. Lower to `~0.055–0.060 s` for remote entities; predict local player/vehicle at `0 ms` (**Stage 2**). |
-| `src/net/snapshot_codec.gd:3,54-55` | `15 Hz` docstring & `float(tick) / NetProtocol.TICK_RATE` | Route through `TickConfig.ticks_to_seconds(tick)` (**Stage 1**). |
-| `src/rules/build_rules.gd:17,96-97,308-317` | `REFINERY_INTERVAL_TICKS = NetProtocol.TICK_RATE * 3` (`90` ticks) | Move `payout_interval_sec: 3.0` to `defs/buildings.json` and convert via `TickConfig.seconds_to_ticks()` (**Stage 1**). |
-| `src/server/server_game.gd:14,986` & `src/client/client_game.gd:558` | `RESPAWN_DELAY_TICKS = NetProtocol.TICK_RATE * 3` + `"respawning in 3 s."` | Move `respawn_delay_sec: 3.0` to `defs/match_rules.json` + `TickConfig.seconds_to_ticks()` (**Stage 1**). |
-| `src/server/server_game.gd:15,522` | `WAYPOINT_CHECK_INTERVAL_TICKS: int = 5` | Raw tick count (`6 Hz` at 30 Hz, silently becomes `12 Hz` at 60 Hz). Express as `TickConfig.seconds_to_ticks(0.15)` (**Stage 1**). |
-| `src/server/server_game.gd:16,655` | `BUILD_PROGRESS_SYNC_TICKS: int = 3` | Raw tick count (`10 Hz` at 30 Hz, silently becomes `20 Hz` at 60 Hz). Express as `TickConfig.seconds_to_ticks(0.10)` (**Stage 1**). |
-| `src/sim/tank_suspension.gd:10` & `src/server/server_game.gd:588-590` | `TankSuspension.SMOOTHING = 0.35` per tick + `lerpf(v.hull_y, ..., 0.5)` per tick | Per-tick lerp factors make suspension twice as stiff at `60 Hz`! Replace with `TickConfig.exp_alpha(rate_per_sec, delta)` (**Stage 1**). |
-| `src/client/client_game.gd:304` | `NetProtocol.SNAPSHOT_INTERVAL_TICKS * 6` | Raw `12`-tick gap threshold changes duration across tick rates. Use `TickConfig.seconds_to_ticks(0.40)` (**Stage 1**). |
-| `src/client/client_game.gd:479-512` | 30-Hz `_input_seq` without prediction; local camera follows delayed snapshot | Upgrade to `InputCommand(tick)` client prediction + sub-tick `prev/curr` render interpolation for `160–700+ FPS` (**Stage 2**). |
-| `tests/unit/test_sim.gd:3,8,22,25,28,34` | `const DT: float = 1.0 / 30.0` & `range(30)` loops | Parameterize via `TickConfig.SIM_DT` and `TickConfig.SIM_HZ` (**Stage 1 / Stage 2**). |
-| `tests/unit/test_snapshot_buffer.gd:17-19,29-30,45` | `_snap(30, 0.0)` = `1.0 s`, `(2.0 / 30.0)`, `_snap(300, 0.0)` = `10.0 s` | Compute ticks from `TickConfig.SIM_HZ` and `TickConfig.SNAPSHOT_STRIDE_TICKS` (**Stage 1 / Stage 2**). |
+Remaining intentional `30 Hz / 15 Hz` Stage-1 baseline settings scheduled for **Stage 2**:
+- `project.godot:35` (`common/physics_ticks_per_second=30`) & `src/core/tick_config.gd` (`SIM_TICK_HZ = 30`, `SNAPSHOT_HZ = 15`) -> upgrade to `60 Hz / 30 Hz` in **Stage 2**.
+- `src/net/net_protocol.gd` (`INTERP_DELAY_SEC = 0.12`) -> lower to `~0.055–0.060 s` for remote entities + `0 ms` local prediction in **Stage 2**.
+- `src/client/client_game.gd` (`_input_seq` without prediction) -> upgrade to `InputCommand(tick)` prediction + sub-tick render interpolation in **Stage 2**.
 
 ### A.4 Other Structural Gaps Identified in IST Code
 
@@ -77,9 +66,9 @@ Every hardcoded tick-rate assumption found during the Stage 0A read-only audit, 
 | Gate | Command | Verified Result |
 |---|---|---|
 | Architecture gate self-tests | `python3 -m unittest tests/tools/test_check_architecture.py` | **PASS** (`14` synthetic + baseline tests) |
-| Architecture & ratchet gate | `python3 tools/check_architecture.py` | **PASS** (`arch_violations=0`, `owner_conflicts=0`, `cmd_clobbers=0`, `ratchet_breaches=0`; Etappe-1 legacy ratchets frozen: `5` layer couplings, `6` role chains, `20` tick couplings, `10` raw input sites, `5` oversized files) |
-| Strict typed GDScript static check | `tools/check_scripts.sh` | **PASS** (`40` files, warnings = errors) |
-| Unit & rule test suite | `godot --headless --path . -s tests/run_unit_tests.gd` | **PASS** (`30` tests, `0` failures) |
+| Architecture & ratchet gate | `python3 tools/check_architecture.py` | **PASS** (`arch_violations=0`, `owner_conflicts=0`, `cmd_clobbers=0`, `ratchet_breaches=0`; tightened ratchets: `0` layer couplings, `0` tick couplings, `6` role chains, `10` raw input sites, `4` oversized files) |
+| Strict typed GDScript static check | `tools/check_scripts.sh` | **PASS** (`51` files, warnings = errors) |
+| Unit & rule test suite | `godot --headless --path . -s tests/run_unit_tests.gd` | **PASS** (`37` tests, `0` failures) |
 | Unified fast gate | `./tools/dev_quality.sh fast` | **PASS** (`DEV_QUALITY_FAST: PASS`) |
 | Playtest 1 ENet multi-process sim (Steps A–C) | `python3 tests/integration/run_playtest1_sim.py` | **PASS** (1 server `--starter-tank` + 3 bot clients) |
 | Playtest 2 ENet multi-process sim (Steps D–F) | `python3 tests/integration/run_playtest2_sim.py` | **PASS** (1 default server + 5 bot clients) |
@@ -100,7 +89,8 @@ No feature is built on temporary foundations that would have to be torn down lat
 |---|---|---|
 | **Stage 0A (`Etappe 0A`)** *(done)* | **Documentation Consolidation & Architecture Constitution:** Read-only IST audit of all 40 `.gd` files; establish 4-pillar docs (`AGENTS.md`, `docs/PROJECT_VISION.md`, `docs/ARCHITECTURE_CONTRACTS.md`, `docs/ROADMAP_STATUS.md`); remove root `STATUS.md` split-brain; align `README.md`, `PLAYTEST_1.md`, `PLAYTEST_2.md`, `HOSTING.md`. | **Gate:** `git diff` touches exclusively `.md` files; `check_scripts.sh` (40 files) + `30` unit tests remain 100% green. |
 | **Stage 0B (`Etappe 0B`)** *(done)* | **Knowledge Graph & Automated Architecture Gates:** Initialize persistent `Graphify` graph (`graphify-out/`) for docs/tools/CI; implement `tools/check_architecture.py` + `tools/architecture_ratchet.json` (exact GDScript `--deps` scanner, one-way layer imports, zero `server` <-> `client` cross-imports, sole `@rpc` in `NetBridge`, zero unauthorized `_process`/`_physics_process`, input/ActionOwner discipline, line-count & tick-coupling ratchets, `--ratchet-check`); self-tests (`tests/tools/test_check_architecture.py`); unified `tools/dev_quality.sh` (`fast` / `full`) + GitHub CI wiring. **Zero gameplay code touched.** | **Gate:** Contracts 1, 3, 5 · `tools/dev_quality.sh full` green; 14 synthetic + baseline tests verify every violation class is caught. |
-| **Stage 1 (`Etappe 1`)** | **Behavior-Preserving Structural Cut:** Split `server_game.gd` into slim orchestrator + 7 flat tick-phase modules (`tick_inputs` .. `tick_snapshots`); introduce central `ActionOwner` (`owner_conflicts = 0`, `cmd_clobbers = 0`); introduce `src/core/tick_config.gd` + `delta`-invariant `TankSuspension` smoothing; extract existing economy/building/vehicle/movement constants into schema-validated `defs/` + handshake `manifest_hash`. **Zero gameplay change.** | **Gate:** Contracts 1, 2, 3, 7 · `server_game.gd < 350` lines; `manifest_hash` mismatch test passes; existing Playtest 1 & Playtest 2 ENet sims pass unchanged; `dev_quality.sh full` green. |
+| **Stage 1A (`Etappe 1A`)** *(done)* | **Layer Decoupling, `TickConfig` & Externalized `defs/`:** Extract `TeamIds` + `ProtocolMeta` into `src/core/` (`layer_couplings: 5 -> 0`); introduce `src/core/tick_config.gd` + `delta`-invariant `TankSuspension` smoothing (`tick_couplings: 20 -> 0`); externalize economy/building/vehicle/infantry values into schema-validated `defs/*.json` + `src/defs/` with canonical SHA-256 `manifest_hash` handshake (`PROTOCOL_VERSION = 3`, `defs/*.json` packaged in `export_presets.cfg`); shrink `build_rules.gd` to `333` lines. **Zero gameplay change.** | **Gate:** Contracts 1, 3, 7 · `layer_couplings=0`, `tick_couplings=0`, `build_rules.gd <= 350`; `test_tick_config.gd` + `test_game_defs.gd` + Playtest 1 & 2 ENet sims pass unchanged; `dev_quality.sh full` green. |
+| **Stage 1B–1C (`Etappe 1B–1C`)** | **Behavior-Preserving Orchestrator Cut & `ActionOwner`:** Introduce central `ActionOwner` (`owner_conflicts = 0`, `cmd_clobbers = 0`, `role_chains: 6 -> 0`); split `server_game.gd` into slim orchestrator (`< 350` lines) + 7 flat tick-phase modules (`tick_inputs` .. `tick_snapshots`); decompose `client_game.gd` input/camera/ghost concerns (`raw_input_sites: 10 -> 0`). **Zero gameplay change.** | **Gate:** Contracts 1, 2 · `server_game.gd < 350` lines; existing Playtest 1 & Playtest 2 ENet sims pass unchanged; `dev_quality.sh full` green. |
 | **Stage 2 (`Etappe 2`)** | **Stage-2 Netcode & Three-Clock Upgrade (`60 / 30 / High-FPS`):** Switch simulation to **`60 Hz`** and snapshots to **`30 Hz`** (`~55–60 ms` remote interp); implement deterministic `InputCommand(tick, owner_mode, move_axes, aim_angles, action_mask)` stream with 3-command redundancy; Client-Side Prediction & Server Reconciliation for both on-foot infantry and driven vehicles; sub-tick render interpolation for uncapped **`160–700+ FPS`** + instant mouse crosshair; `SnapshotBuffer` `enter_view` / `leave_view` snap plumbing; server 64-tick Transform History ringbuffer; local `Ed25519` handshake identity (`user://identity.key`) & anomaly counters. | **Gate:** Contracts 3, 4, 5 · Automated reconciliation, artificial-latency/packet-loss, `enter_view` non-lerp, and monotonic-tick tests pass; `dev_quality.sh full` green. |
 | **Stage 3 (`Etappe 3`)** | **Combat Core, 4-Side Armor, Heat & Drivable CV:** Infantry rifle with server-authoritative spread and **`<= 200 ms` lag-compensated** hitscan + server LOS check; tank turret/barrel with physical traverse inertia + `WeaponHeat` cooling/overheat lock; `ArmorPlates[FRONT, LEFT, RIGHT, REAR]` + `HullHP` + damage/resistance matrix from `defs/`; replace static map CV boxes with **drivable & destructible Command Vehicles** hosting the `COMMANDER_RTS` seat. | **Gate:** Contracts 4, 5, 6, 7 · Unit & ENet integration tests verify quadrant armor stripping -> hull damage, `200 ms` rewind cap, turret heat lockout, and driving/destroying the enemy CV; `dev_quality.sh full` green. |
 | **Stage 4 (`Etappe 4`)** | **Complete Match Loop & Residue-Free Multi-Round Reset:** Energy-based Engineer universal tool (`INFANTRY_TOOL`: construct blueprints, repair buildings, restore individual directional vehicle armor plates, deconstruct enemy structures); Barracks forward spawns; team ticket pool & bleed rules; dual victory condition (tickets == `0` **or** CV destruction); 100% residue-free in-place `reset_round()` without server restart. | **Gate:** Contracts 2, 6 · Multi-round ENet integration test completes Round 1 -> `reset_round()` -> Round 2 with zero leaked nodes, zero leftover funds/buildings, and identical winner state on all clients; ready for **live Playtest 3**. |
@@ -120,3 +110,4 @@ No feature is built on temporary foundations that would have to be torn down lat
 | `2026-12-13` | `PROTOCOL_VERSION = 2`: pure `BuildRules` for Refinery/Factory placement, OBB exit-lane checks & tank buying; snappier `TankDriveModel` (`15.5 m/s`) + persistent mouse sensitivity slider | Completed Steps D–F baseline (`40` `.gd` files, `30` unit tests, Playtest 1 & 2 ENet sims green) |
 | `2026-12-13` | **Stage 0A Architectural Realignment:** Retired old `30 Hz` target, old `Steps G–H` order, and root `STATUS.md`; locked in 4-pillar docs (`AGENTS.md`, `PROJECT_VISION.md`, `ARCHITECTURE_CONTRACTS.md`, `ROADMAP_STATUS.md`) | Prevents god-class sprawl and throwaway combat code by landing `ActionOwner`, `defs/`, `60/30/High-FPS` Stage-2 prediction, and Zero-Trust culling plumbing *before* combat, drivable CV, match reset, and bots |
 | `2026-12-13` | **Stage 0B Automated Gates & Dual-Graph Tooling:** Paired `Graphify` (`graphify-out/` for docs, CI, and Python/Bash tooling) with `tools/check_architecture.py --deps` + `tools/architecture_ratchet.json` + `tools/dev_quality.sh` | Verified empirically that `graphify` CLI v0.9.127 has no `.gd` AST extractor (40 `.gd` files unclassified); pairing Graphify with a zero-dependency Python GDScript dependency scanner and hard ratchet gate guarantees 100% `preload("res://...")`/`class_name` accuracy and blocks regressions before Stage 1 refactoring |
+| `2026-12-13` | **Stage 1A Core Decoupling, `TickConfig` & `defs/` (`PROTOCOL_VERSION = 3`):** Added `TeamIds`, `ProtocolMeta`, `TickConfig`, `defs/*.json`, `src/defs/*`, and `manifest_hash` handshake check (`e3a27ff0f6df...`) while keeping `30 Hz / 15 Hz` invariant | Eliminates all `5` layer couplings and all `20` tick-rate couplings, shrinks `build_rules.gd` below `350` lines (`333`), prepares Contract 6/7 chassis/armor/HP fields in pure JSON, and locks `defs/*.json` parity between server and clients before splitting `server_game.gd` / `client_game.gd` in Stages 1B–1C |

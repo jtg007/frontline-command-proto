@@ -123,7 +123,7 @@ func _commander() -> void:
 			for n: String in _notices:
 				if n.begins_with("Waypoint reached"):
 					reached = true
-			if reached and _flat(v.pos, game.waypoint_pos) <= OrderRules.WAYPOINT_REACHED_RADIUS + 2.0:
+			if reached and _flat(v.pos, game.waypoint_pos) <= GameDefs.infantry().waypoint_reached_radius + 2.0:
 				_check("C_commander_watched_ride", _saw_driver_ride and _vehicle_max_travel > 30.0)
 				_check("C_arrival_notice_received", true)
 				notes.append("tank travelled %.1f m as seen by the Commander" % _vehicle_max_travel)

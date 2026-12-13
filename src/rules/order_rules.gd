@@ -3,9 +3,6 @@ extends RefCounted
 ## Pure validation rules for seats and Commander orders. Each check returns "" when the
 ## intent is allowed, otherwise a plain-English reason that is shown to the player as-is.
 
-const ENTER_VEHICLE_RANGE: float = 4.5
-const COMMAND_POST_RANGE: float = 6.0
-const WAYPOINT_REACHED_RADIUS: float = 8.0
 const MAX_NAME_LENGTH: int = 20
 
 
@@ -33,7 +30,7 @@ static func check_enter_vehicle(alive: bool, is_commander: bool, same_team: bool
 		return "You can't do that while dead."
 	if is_commander:
 		return "Leave the Commander seat first (press C)."
-	if distance > ENTER_VEHICLE_RANGE:
+	if distance > GameDefs.infantry().enter_vehicle_range:
 		if is_inf(distance):
 			return "There is no tank nearby."
 		return "Too far from the tank (%d m). Walk closer." % roundi(distance)
@@ -51,7 +48,7 @@ static func check_take_command(alive: bool, in_vehicle: bool, distance: float, c
 		return "Leave the vehicle first (press E)."
 	if commander_name != "":
 		return "%s is already your Commander." % commander_name
-	if distance > COMMAND_POST_RANGE:
+	if distance > GameDefs.infantry().command_post_range:
 		return "Too far from your Command Vehicle (%d m). Walk up to it." % roundi(distance)
 	return ""
 

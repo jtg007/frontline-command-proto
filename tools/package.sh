@@ -27,6 +27,9 @@ if [ -n "$ADDRESS" ]; then
   sed -i "s|^address=.*|address=\"$ADDRESS\"|" config/default_server.cfg
 fi
 
+for f in defs/economy.json defs/buildings.json defs/vehicles.json defs/infantry.json; do
+  test -f "$f" || { echo "missing required def file: $f"; exit 1; }
+done
 rm -rf build dist
 mkdir -p build/linux build/windows dist
 "$GODOT" --headless --path . --import >/dev/null 2>&1 || true

@@ -23,8 +23,9 @@ func test_refinery_placement_validation() -> void:
 	check_eq(BuildRules.check_place_refinery(true, Vector3(500.0, 0.0, 0.0), BOUNDS, nodes, empty, 200), "That spot is outside the map.", "outside map")
 	check(BuildRules.check_place_refinery(true, Vector3(NAN, 0.0, 0.0), BOUNDS, nodes, empty, 200) != "", "NaN refused")
 	check(BuildRules.check_place_refinery(true, Vector3.ZERO, BOUNDS, nodes, empty, 200).contains("Resource Node"), "far from node refused")
-	check_eq(BuildRules.check_place_refinery(true, nodes[0] + Vector3(3.0, 0.0, -2.0), BOUNDS, nodes, empty, BuildRules.REFINERY_COST), "", "snaps onto nearby node")
-	var low_msg: String = BuildRules.check_place_refinery(true, nodes[0], BOUNDS, nodes, empty, BuildRules.REFINERY_COST - 40)
+	var ref_cost: int = BuildRules.cost_of(BuildRules.Kind.REFINERY)
+	check_eq(BuildRules.check_place_refinery(true, nodes[0] + Vector3(3.0, 0.0, -2.0), BOUNDS, nodes, empty, ref_cost), "", "snaps onto nearby node")
+	var low_msg: String = BuildRules.check_place_refinery(true, nodes[0], BOUNDS, nodes, empty, ref_cost - 40)
 	check(low_msg.contains("Need 40 more"), "exact shortfall reported")
 	var occupied: Array[BuildRules.Building] = [_make_building(1, BuildRules.Kind.REFINERY, Teams.BLUE, nodes[0], 0.0, false, 0)]
 	check(BuildRules.check_place_refinery(true, nodes[0], BOUNDS, nodes, occupied, 500).contains("already has a Refinery"), "occupied node refused")
@@ -40,20 +41,22 @@ func test_refinery_income_only_when_built_and_once_per_interval() -> void:
 	check_eq(unbuilt_total, 0, "unbuilt refinery pays nothing across many intervals")
 	check_eq(BuildRules.team_income_per_interval(Teams.BLUE, [unbuilt]), 0, "income rate is 0 while unbuilt")
 
+	var interval: int = BuildRules.refinery_interval_ticks()
+	var payout: int = GameDefs.economy().refinery_payout
 	var built: BuildRules.Building = _make_building(2, BuildRules.Kind.REFINERY, Teams.BLUE, Vector3.ZERO, 0.0, true, 0)
-	built.next_payout_tick = 100 + BuildRules.REFINERY_INTERVAL_TICKS
+	built.next_payout_tick = 100 + interval
 	var payouts: Array[int] = []
-	for t: int in range(100, 100 + BuildRules.REFINERY_INTERVAL_TICKS * 2 + 10):
+	for t: int in range(100, 100 + interval * 2 + 10):
 		var pay: int = BuildRules.step_refinery_payout(built, t)
 		if pay > 0:
 			payouts.append(t)
-			check_eq(pay, BuildRules.REFINERY_PAYOUT, "exact payout amount")
+			check_eq(pay, payout, "exact payout amount")
 	check_eq(payouts.size(), 2, "exactly two payouts in two intervals")
 	if payouts.size() == 2:
-		check_eq(payouts[0], 100 + BuildRules.REFINERY_INTERVAL_TICKS, "first payout exact tick")
-		check_eq(payouts[1], 100 + BuildRules.REFINERY_INTERVAL_TICKS * 2, "second payout exact tick")
+		check_eq(payouts[0], 100 + interval, "first payout exact tick")
+		check_eq(payouts[1], 100 + interval * 2, "second payout exact tick")
 	var enemy: BuildRules.Building = _make_building(3, BuildRules.Kind.REFINERY, Teams.RED, Vector3(40, 0, 0), 0.0, true, 1)
-	check_eq(BuildRules.team_income_per_interval(Teams.BLUE, [unbuilt, built, enemy]), BuildRules.REFINERY_PAYOUT, "only built own-team refineries count")
+	check_eq(BuildRules.team_income_per_interval(Teams.BLUE, [unbuilt, built, enemy]), payout, "only built own-team refineries count")
 
 
 func test_factory_placement_validation() -> void:
@@ -93,14 +96,17 @@ func test_factory_placement_validation() -> void:
 
 
 func test_build_progress_math() -> void:
+	var ref_time: float = BuildRules.build_time_of(BuildRules.Kind.REFINERY)
 	check_near(BuildRules.step_build_progress(0.25, BuildRules.Kind.REFINERY, 0, 1.0), 0.25, 0.0001, "zero builders makes no progress")
-	check_near(BuildRules.step_build_progress(0.0, BuildRules.Kind.REFINERY, 1, BuildRules.REFINERY_BUILD_TIME * 0.5), 0.5, 0.0001, "half time = 50%")
-	check_near(BuildRules.step_build_progress(0.0, BuildRules.Kind.REFINERY, 2, BuildRules.REFINERY_BUILD_TIME * 0.5), 1.0, 0.0001, "two builders finish twice as fast")
+	check_near(BuildRules.step_build_progress(0.0, BuildRules.Kind.REFINERY, 1, ref_time * 0.5), 0.5, 0.0001, "half time = 50%")
+	check_near(BuildRules.step_build_progress(0.0, BuildRules.Kind.REFINERY, 2, ref_time * 0.5), 1.0, 0.0001, "two builders finish twice as fast")
 	check_near(BuildRules.step_build_progress(0.9, BuildRules.Kind.FACTORY, 1, 5.0), 1.0, 0.0001, "clamps to 1.0")
 
 
 func test_buy_vehicle_validation_and_bay_geometry() -> void:
-	check_eq(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, true, 1.0, 0, BuildRules.TANK_COST, ""), "", "valid buy allowed")
+	var tank_cost: int = GameDefs.default_vehicle().cost
+	var max_veh: int = GameDefs.economy().max_vehicles_per_team
+	check_eq(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, true, 1.0, 0, tank_cost, ""), "", "valid buy allowed")
 	check(BuildRules.check_buy_vehicle(false, false, false, true, true, 2.0, true, 1.0, 0, 500, "").contains("dead"), "dead refused")
 	check(BuildRules.check_buy_vehicle(true, true, false, true, true, 2.0, true, 1.0, 0, 500, "").contains("Commander"), "commander refused")
 	check(BuildRules.check_buy_vehicle(true, false, true, true, true, 2.0, true, 1.0, 0, 500, "").contains("vehicle"), "in vehicle refused")
@@ -108,7 +114,7 @@ func test_buy_vehicle_validation_and_bay_geometry() -> void:
 	check(BuildRules.check_buy_vehicle(true, false, false, true, false, 2.0, true, 1.0, 0, 500, "").contains("enemy"), "enemy factory refused")
 	check(BuildRules.check_buy_vehicle(true, false, false, true, true, 20.0, true, 1.0, 0, 500, "").contains("Walk closer"), "too far refused")
 	check(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, false, 0.4, 0, 500, "").contains("40%"), "unbuilt factory refused with percent")
-	check(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, true, 1.0, BuildRules.MAX_VEHICLES_PER_TEAM, 500, "").contains("maximum number"), "vehicle cap enforced")
+	check(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, true, 1.0, max_veh, 500, "").contains("maximum number"), "vehicle cap enforced")
 	check(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, true, 1.0, 0, 120, "").contains("Need 80 more"), "insufficient funds refused")
 	check_eq(BuildRules.check_buy_vehicle(true, false, false, true, true, 2.0, true, 1.0, 0, 500, "Factory exit is blocked."), "Factory exit is blocked.", "blocked reason returned")
 

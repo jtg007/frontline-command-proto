@@ -14,9 +14,12 @@ func _snap(tick: int, x: float) -> SnapshotCodec.Snapshot:
 
 func test_interpolates_between_snapshots() -> void:
 	var b := SnapshotBuffer.new()
-	b.push(_snap(30, 0.0))   # t = 1.0 s
-	b.push(_snap(32, 10.0))  # t = 1.0667 s
-	var t: float = 1.0 + (2.0 / 30.0) * 0.25
+	var t0_tick: int = TickConfig.seconds_to_ticks(1.0)
+	var t1_tick: int = t0_tick + TickConfig.SNAPSHOT_INTERVAL_TICKS
+	b.push(_snap(t0_tick, 0.0))
+	b.push(_snap(t1_tick, 10.0))
+	var dt_snap: float = TickConfig.ticks_to_seconds(TickConfig.SNAPSHOT_INTERVAL_TICKS)
+	var t: float = TickConfig.ticks_to_seconds(t0_tick) + dt_snap * 0.25
 	var f: SnapshotBuffer.Frame = b.frame_at(t)
 	check(f != null, "frame exists")
 	check_near(f.alpha, 0.25, 0.001, "alpha")
@@ -26,10 +29,12 @@ func test_interpolates_between_snapshots() -> void:
 
 func test_holds_newest_without_extrapolating() -> void:
 	var b := SnapshotBuffer.new()
-	b.push(_snap(30, 0.0))
-	b.push(_snap(32, 10.0))
+	var t0_tick: int = TickConfig.seconds_to_ticks(1.0)
+	var t1_tick: int = t0_tick + TickConfig.SNAPSHOT_INTERVAL_TICKS
+	b.push(_snap(t0_tick, 0.0))
+	b.push(_snap(t1_tick, 10.0))
 	var f: SnapshotBuffer.Frame = b.frame_at(5.0)
-	check(f.a == f.b and f.b.tick == 32, "holds newest")
+	check(f.a == f.b and f.b.tick == t1_tick, "holds newest")
 
 
 func test_ignores_old_and_duplicate_snapshots() -> void:
@@ -42,5 +47,5 @@ func test_ignores_old_and_duplicate_snapshots() -> void:
 
 func test_render_time_trails_newest_by_interp_delay() -> void:
 	var b := SnapshotBuffer.new()
-	b.push(_snap(300, 0.0))
+	b.push(_snap(TickConfig.seconds_to_ticks(10.0), 0.0))
 	check_near(b.render_time(), 10.0 - NetProtocol.INTERP_DELAY_SEC, 0.001, "render time")

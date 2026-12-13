@@ -16,11 +16,11 @@ extends RefCounted
 ##   --screenshot-dir=path    bot clients with a window save PNGs at key test steps
 
 var is_server: bool = false
-var port: int = NetProtocol.DEFAULT_PORT
-var max_players: int = NetProtocol.MAX_CLIENTS
+var port: int = ProtocolMeta.DEFAULT_PORT
+var max_players: int = ProtocolMeta.MAX_CLIENTS
 var connect_address: String = ""
 var player_name: String = ""
-var team: int = Teams.NONE
+var team: int = TeamIds.NONE
 var bot: String = ""
 var test_out: String = ""
 var test_timeout: float = 0.0
@@ -50,7 +50,7 @@ static func parse(args: PackedStringArray) -> LaunchArgs:
 			"--name":
 				result.player_name = value
 			"--team":
-				result.team = Teams.parse_team(value)
+				result.team = TeamIds.parse(value)
 			"--bot":
 				result.bot = value
 			"--test-out":

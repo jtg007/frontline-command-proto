@@ -2,10 +2,9 @@
   "schema_version": 1,
   "default_max_lines": 350,
   "max_lines_overrides": {
-    "src/server/server_game.gd": 1124,
-    "src/client/client_game.gd": 993,
+    "src/server/server_game.gd": 1123,
+    "src/client/client_game.gd": 992,
     "src/client/playtest2_bot.gd": 525,
-    "src/rules/build_rules.gd": 371,
     "src/client/bot_brain.gd": 359
   },
   "allowed_rpc_files": [
@@ -44,57 +43,17 @@
   "legacy_raw_input_sites": {
     "src/client/client_game.gd": {
       "max_count": 10,
-      "reason": "Pre-ActionOwner raw Input/_unhandled_input polling in ClientGame; migrate into ClientInput + ActionOwner in Stages 1-2",
-      "target_stage": "Etappe 1-2"
+      "reason": "Pre-ActionOwner raw Input/_unhandled_input polling in ClientGame; migrate into ClientInput + ActionOwner in Stages 1B-2",
+      "target_stage": "Etappe 1B-2"
     }
   },
-  "legacy_layer_couplings": [
-    {
-      "source": "src/core/build_info.gd",
-      "target": "src/net/net_protocol.gd",
-      "reason": "BuildInfo.watermark() reads NetProtocol.PROTOCOL_VERSION directly; pass protocol version from caller in Stage 1",
-      "target_stage": "Etappe 1"
-    },
-    {
-      "source": "src/core/event_log.gd",
-      "target": "src/rules/teams.gd",
-      "reason": "EventLog defaults team filter/tag to Teams.NONE; decouple to core constant in Stage 1",
-      "target_stage": "Etappe 1"
-    },
-    {
-      "source": "src/core/launch_args.gd",
-      "target": "src/net/net_protocol.gd",
-      "reason": "LaunchArgs reads NetProtocol.DEFAULT_PORT and MAX_CLIENTS defaults; inject or move defaults in Stage 1",
-      "target_stage": "Etappe 1"
-    },
-    {
-      "source": "src/core/launch_args.gd",
-      "target": "src/rules/teams.gd",
-      "reason": "LaunchArgs calls Teams.parse_team() and Teams.NONE; move team arg parsing out of core in Stage 1",
-      "target_stage": "Etappe 1"
-    },
-    {
-      "source": "src/rules/build_rules.gd",
-      "target": "src/net/net_protocol.gd",
-      "reason": "BuildRules derives REFINERY_INTERVAL_TICKS from NetProtocol.TICK_RATE; migrate to defs/ + TickConfig in Stage 1",
-      "target_stage": "Etappe 1"
-    }
-  ],
+  "legacy_layer_couplings": [],
   "legacy_role_chains": {
     "src/server/server_game.gd": {
       "max_count": 6,
-      "reason": "Repeated alive/is_commander/vehicle_id guard chains (lines 533, 613, 692, 708, 796, 824); replace with ActionOwner in Stage 1",
-      "target_stage": "Etappe 1"
+      "reason": "Repeated alive/is_commander/vehicle_id guard chains; replace with ActionOwner in Stage 1B",
+      "target_stage": "Etappe 1B"
     }
   },
-  "legacy_tick_couplings": {
-    "src/client/client_game.gd": 1,
-    "src/net/net_protocol.gd": 2,
-    "src/net/snapshot_codec.gd": 1,
-    "src/rules/build_rules.gd": 2,
-    "src/server/server_game.gd": 6,
-    "src/sim/tank_suspension.gd": 1,
-    "tests/unit/test_sim.gd": 6,
-    "tests/unit/test_snapshot_buffer.gd": 1
-  }
+  "legacy_tick_couplings": {}
 }

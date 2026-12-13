@@ -122,9 +122,9 @@ func sync_buildings(buildings: Dictionary[int, BuildRules.Building], my_team: in
 			if not b.built:
 				bt.text = "%s · BLUEPRINT %d%%\nHold LMB / F to build" % [label_name, pct]
 			elif b.kind == BuildRules.Kind.REFINERY:
-				bt.text = "REFINERY · ACTIVE\n+%d res / %d s" % [BuildRules.REFINERY_PAYOUT, roundi(BuildRules.payout_interval_sec())]
+				bt.text = "REFINERY · ACTIVE\n+%d res / %d s" % [GameDefs.economy().refinery_payout, roundi(BuildRules.payout_interval_sec())]
 			else:
-				bt.text = "VEHICLE FACTORY\nPress B to buy Tank (%d res)" % BuildRules.TANK_COST
+				bt.text = "VEHICLE FACTORY\nPress B to buy Tank (%d res)" % GameDefs.default_vehicle().cost
 		else:
 			bt.modulate = Teams.color_of(b.team).lightened(0.2)
 			bt.text = "ENEMY %s%s" % [label_name, "" if b.built else " (%d%%)" % pct]

@@ -22,7 +22,7 @@ func _init(echo: bool = false) -> void:
 	_teams.resize(CAPACITY)
 
 
-func add(category: String, text: String, team: int = Teams.NONE) -> void:
+func add(category: String, text: String, team: int = TeamIds.NONE) -> void:
 	var line: String = "[%9.3fs tick %6d] %-8s %s" % [Time.get_ticks_msec() / 1000.0, current_tick, category, text]
 	_lines[_next] = line
 	_teams[_next] = team
@@ -44,6 +44,6 @@ func tail(team_filter: int = ALL_TEAMS) -> PackedStringArray:
 	for i: int in range(_count):
 		var idx: int = (start + i) % CAPACITY
 		var team: int = _teams[idx]
-		if team_filter == ALL_TEAMS or team == Teams.NONE or team == team_filter:
+		if team_filter == ALL_TEAMS or team == TeamIds.NONE or team == team_filter:
 			out.append(_lines[idx])
 	return out

@@ -1,17 +1,15 @@
 class_name NetProtocol
 extends RefCounted
-## Shared network constants. Bump PROTOCOL_VERSION whenever an RPC signature,
+## Shared network constants. Bump ProtocolMeta.PROTOCOL_VERSION whenever an RPC signature,
 ## the snapshot layout or an Action id changes — mismatched clients are rejected at join.
 
-const PROTOCOL_VERSION: int = 2
-const DEFAULT_PORT: int = 27515
-const MAX_CLIENTS: int = 32
+const PROTOCOL_VERSION: int = ProtocolMeta.PROTOCOL_VERSION
+const DEFAULT_PORT: int = ProtocolMeta.DEFAULT_PORT
+const MAX_CLIENTS: int = ProtocolMeta.MAX_CLIENTS
 ## ENet user channels: 0 = reliable commands, 1 = input (unreliable sequenced),
 ## 2 = snapshots (unreliable sequenced).
 const ENET_CHANNELS: int = 3
 
-const TICK_RATE: int = 30
-const SNAPSHOT_INTERVAL_TICKS: int = 2  # 15 snapshots/s
 const INTERP_DELAY_SEC: float = 0.12   # ~2 snapshot intervals behind newest
 const HELLO_TIMEOUT_SEC: float = 10.0
 const CONNECT_TIMEOUT_SEC: float = 8.0
@@ -34,6 +32,22 @@ enum Action {
 
 static func is_valid_action(action: int) -> bool:
 	return action >= Action.USE_VEHICLE and action <= Action.BUY_VEHICLE
+
+
+## Pure join handshake check: returns "" when allowed, or a plain-English rejection reason.
+static func check_hello(
+	protocol: int,
+	build_id: String,
+	manifest_hash: String,
+	expected_build: String,
+	expected_manifest: String
+) -> String:
+	if protocol != PROTOCOL_VERSION:
+		return "Version mismatch: server runs protocol %d (build %s), you have protocol %d (build %s). Download the latest build." % [PROTOCOL_VERSION, expected_build, protocol, build_id]
+	if expected_manifest == "" or manifest_hash != expected_manifest:
+		var got: String = manifest_hash.left(12) if manifest_hash != "" else "none"
+		return "Def manifest mismatch: server defs (%s) differ from yours (%s). Update or verify your game files." % [expected_manifest.left(12), got]
+	return ""
 
 
 ## "host:port", "host" or "udp://host:port" -> host
