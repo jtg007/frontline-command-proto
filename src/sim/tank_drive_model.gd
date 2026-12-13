@@ -3,13 +3,13 @@ extends RefCounted
 ## Pure, deterministic tank drive model (skid steering). Stage 1: kinematic, server-only.
 ## throttle/steer in [-1, 1]; steer > 0 turns right (yaw decreases).
 
-const MAX_FORWARD_SPEED: float = 11.0   # m/s (~40 km/h)
-const MAX_REVERSE_SPEED: float = 4.5
-const ACCELERATION: float = 5.0         # m/s²
-const BRAKE_DECELERATION: float = 12.0  # pressing against the direction of travel
-const COAST_DECELERATION: float = 3.5   # no throttle
-const TURN_RATE_STANDING: float = 1.2   # rad/s
-const TURN_RATE_AT_SPEED: float = 0.75
+const MAX_FORWARD_SPEED: float = 15.5   # m/s (~56 km/h)
+const MAX_REVERSE_SPEED: float = 8.0    # m/s (~29 km/h)
+const ACCELERATION: float = 11.5        # m/s² (0 -> top speed in ~1.35 s)
+const BRAKE_DECELERATION: float = 24.0  # crisp braking when reversing throttle
+const COAST_DECELERATION: float = 8.5   # settles cleanly when releasing throttle
+const TURN_RATE_STANDING: float = 2.0   # rad/s (~115°/s pivot turn)
+const TURN_RATE_AT_SPEED: float = 1.35  # rad/s (~77°/s agile cornering)
 
 
 static func step_speed(speed: float, throttle: float, delta: float) -> float:

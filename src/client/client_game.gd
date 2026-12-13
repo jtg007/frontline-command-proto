@@ -11,10 +11,13 @@ signal disconnected(reason: String)
 signal action_result(request_id: int, ok: bool, message: String)
 signal notice(text: String)
 signal waypoint_changed()
+signal economy_changed()
+signal buildings_changed()
 signal bug_report_written(path: String)
 
 enum State { MENU, CONNECTING, IN_GAME }
 enum Mode { INFANTRY, DRIVER, COMMANDER, DEAD }
+enum CmdTool { WAYPOINT = 0, REFINERY = 1, FACTORY = 2 }
 
 const CMD_MIN_HEIGHT: float = 25.0
 const CMD_MAX_HEIGHT: float = 140.0
@@ -49,6 +52,13 @@ var waypoint_serial: int = 0
 ## Every waypoint message received this session: [team, active, serial] (used by tests).
 var waypoint_log: Array[PackedInt32Array] = []
 
+var team_resources: int = 0
+var team_income: int = 0
+var income_interval_sec: float = BuildRules.payout_interval_sec()
+## Every economy message received this session: [team, resources, income] (used by tests).
+var economy_log: Array[PackedInt32Array] = []
+var buildings: Dictionary[int, BuildRules.Building] = {}
+
 var look_yaw: float = 0.0
 var look_pitch: float = 0.0
 ## Automated test clients drive the game through these instead of the keyboard.
@@ -67,9 +77,17 @@ var _last_snapshot_tick: int = -1
 var _bad_snapshots: int = 0
 var _orbit_yaw: float = 0.0
 var _orbit_pitch: float = -0.25
+var _mouse_sensitivity: float = ClientInput.MOUSE_SENSITIVITY
 var _cmd_focus: Vector3 = Vector3.ZERO
 var _cmd_height: float = 70.0
 var _cmd_yaw: float = 0.0
+var _cmd_tool: CmdTool = CmdTool.WAYPOINT
+var _build_yaw: float = 0.0
+var _ghost_valid: bool = false
+var _ghost_reason: String = ""
+var _forbidden_points: Array[Vector3] = []
+var _forbidden_radii: PackedFloat32Array = PackedFloat32Array()
+var _buildings_list: Array[BuildRules.Building] = []
 var _menu_orbit: float = 0.0
 var _perf_timer: float = 0.0
 var _bug_id: String = ""
@@ -87,6 +105,8 @@ func setup(launch_args: LaunchArgs, bridge: NetBridge, world: Node3D) -> void:
 	net = bridge
 	ClientInput.ensure_actions()
 	map = MapInfo.load_into(world)
+	_forbidden_points = BuildRules.map_forbidden_points(map)
+	_forbidden_radii = BuildRules.map_forbidden_radii(map)
 	view = WorldView.new()
 	view.name = "View"
 	world.add_child(view)
@@ -105,6 +125,10 @@ func setup(launch_args: LaunchArgs, bridge: NetBridge, world: Node3D) -> void:
 	_hud.resume_pressed.connect(_set_menu_open.bind(false))
 	_hud.disconnect_pressed.connect(func() -> void: disconnect_from_server("You left the server."))
 	_hud.quit_pressed.connect(_quit)
+	_hud.commander_tool_selected.connect(_select_cmd_tool)
+	_mouse_sensitivity = ClientInput.load_mouse_sensitivity()
+	_hud.set_mouse_sensitivity(_mouse_sensitivity)
+	_hud.sensitivity_changed.connect(_on_sensitivity_changed)
 	_menu = JoinMenu.new()
 	_ui.add_child(_menu)
 	_menu.join_requested.connect(connect_to)
@@ -119,15 +143,23 @@ func setup(launch_args: LaunchArgs, bridge: NetBridge, world: Node3D) -> void:
 	net.roster_received.connect(_on_roster)
 	net.snapshot_received.connect(_on_snapshot)
 	net.waypoint_received.connect(_on_waypoint)
+	net.economy_received.connect(_on_economy)
+	net.buildings_received.connect(_on_buildings)
 	net.action_result_received.connect(_on_action_result)
 	net.notice_received.connect(_on_notice)
 	net.debug_tail_received.connect(_on_debug_tail)
 
 	if args.bot != "":
-		var bot := BotBrain.new()
-		bot.name = "Bot"
-		add_child(bot)
-		bot.setup(self, args)
+		if args.bot.begins_with("p2_"):
+			var p2 := Playtest2Bot.new()
+			p2.name = "Bot"
+			add_child(p2)
+			p2.setup(self, args)
+		else:
+			var bot := BotBrain.new()
+			bot.name = "Bot"
+			add_child(bot)
+			bot.setup(self, args)
 	if args.connect_address != "":
 		_menu.visible = false
 		connect_to(args.connect_address, args.player_name, args.team)
@@ -176,11 +208,17 @@ func disconnect_from_server(reason: String) -> void:
 	roster_teams.clear()
 	commander_of_team = PackedInt32Array([0, 0])
 	waypoint_active = false
+	team_resources = 0
+	team_income = 0
+	buildings.clear()
+	_buildings_list.clear()
+	_cmd_tool = CmdTool.WAYPOINT
 	_pending_actions.clear()
 	_last_snapshot_tick = -1
 	_set_mode(Mode.INFANTRY)
 	_hud.visible = false
 	_hud.set_menu_open(false)
+	_hud.set_commander_bar(false, CmdTool.WAYPOINT, 0)
 	_menu.visible = not bot_controlled
 	_menu.set_busy(false)
 	_menu.set_status(reason, true)
@@ -244,6 +282,12 @@ func _on_roster(entries: Array) -> void:
 			commander_of_team[team] = id
 		if id == my_id and team != my_team and Teams.is_valid(team):
 			my_team = team
+			waypoint_active = false
+			waypoint_serial = 0
+			view.set_waypoint(false, Vector3.ZERO)
+			team_resources = 0
+			team_income = 0
+			view.sync_buildings(buildings, my_team)
 			_hud.toast("You are now on %s team." % Teams.name_of(team), Teams.color_of(team).lightened(0.3))
 	events.add("ROSTER", "%d players: %s" % [roster_names.size(), ", ".join(PackedStringArray(roster_names.values()))])
 
@@ -280,6 +324,48 @@ func _on_waypoint(team: int, active: bool, pos: Vector3, placed_by: String, seri
 	waypoint_changed.emit()
 
 
+func _on_economy(team: int, resources: int, income_per_interval: int, interval_sec: float) -> void:
+	economy_log.append(PackedInt32Array([team, resources, income_per_interval]))
+	if team != my_team:
+		events.add("ERROR", "received economy for team %d while on team %d" % [team, my_team])
+		return
+	team_resources = resources
+	team_income = income_per_interval
+	income_interval_sec = interval_sec
+	events.add("ECON", "balance %d (+%d / %.0f s)" % [resources, income_per_interval, interval_sec], team)
+	economy_changed.emit()
+
+
+func _on_buildings(entries: Array) -> void:
+	var updated: Dictionary[int, BuildRules.Building] = {}
+	for e: Variant in entries:
+		if not (e is Array):
+			continue
+		var row: Array = e
+		if row.size() < 8:
+			continue
+		if not (row[0] is int and row[1] is int and row[2] is int and row[3] is Vector3 \
+				and row[4] is float and row[5] is float \
+				and row[6] is bool and row[7] is int):
+			continue
+		var b := BuildRules.Building.new()
+		b.id = row[0]
+		b.kind = row[1]
+		b.team = row[2]
+		b.pos = row[3]
+		b.yaw = row[4]
+		b.progress = row[5]
+		b.built = row[6]
+		b.node_index = row[7]
+		updated[b.id] = b
+	buildings = updated
+	_buildings_list.clear()
+	for id: int in buildings:
+		_buildings_list.append(buildings[id])
+	view.sync_buildings(buildings, my_team)
+	buildings_changed.emit()
+
+
 func _on_action_result(request_id: int, ok: bool, message: String) -> void:
 	var action: int = _pending_actions.get(request_id, 0)
 	_pending_actions.erase(request_id)
@@ -288,6 +374,10 @@ func _on_action_result(request_id: int, ok: bool, message: String) -> void:
 		_hud.toast(message, Hud.WARN_COLOR)
 	elif action == NetProtocol.Action.PLACE_WAYPOINT:
 		_hud.toast("Waypoint placed — your team can see it.", OK_COLOR)
+	elif action == NetProtocol.Action.PLACE_REFINERY:
+		_cmd_tool = CmdTool.WAYPOINT
+	elif action == NetProtocol.Action.PLACE_FACTORY:
+		_cmd_tool = CmdTool.WAYPOINT
 	action_result.emit(request_id, ok, message)
 
 
@@ -300,19 +390,19 @@ func _on_notice(text: String) -> void:
 # ================================ intents ===================================
 
 ## Sends a numbered intent. Returns the request id (0 if not connected).
-func request_action(action: int, arg: Vector3 = Vector3.ZERO) -> int:
+func request_action(action: int, pos: Vector3 = Vector3.ZERO, yaw: float = 0.0, target_id: int = 0) -> int:
 	if state != State.IN_GAME:
 		return 0
 	_request_id += 1
 	_pending_actions[_request_id] = action
-	net.send_action(_request_id, action, arg)
+	net.send_action(_request_id, action, pos, yaw, target_id)
 	events.add("ACTION", "-> #%d %s" % [_request_id, NetProtocol.Action.find_key(action)])
 	return _request_id
 
 
 ## Re-sends an already used request id (only used by tests to prove idempotency).
-func resend_action(request_id: int, action: int, arg: Vector3) -> void:
-	net.send_action(request_id, action, arg)
+func resend_action(request_id: int, action: int, pos: Vector3 = Vector3.ZERO, yaw: float = 0.0, target_id: int = 0) -> void:
+	net.send_action(request_id, action, pos, yaw, target_id)
 	events.add("ACTION", "-> #%d %s (resend)" % [request_id, NetProtocol.Action.find_key(action)])
 
 
@@ -343,6 +433,36 @@ func my_vehicle() -> SnapshotCodec.VehicleSnap:
 	return null
 
 
+func own_team_buildings(kind: int = 0) -> Array[BuildRules.Building]:
+	var out: Array[BuildRules.Building] = []
+	for id: int in buildings:
+		var b: BuildRules.Building = buildings[id]
+		if b.team == my_team and (kind == 0 or b.kind == kind):
+			out.append(b)
+	return out
+
+
+func nearest_own_building(kind: int = 0, unbuilt_only: bool = false, built_only: bool = false) -> BuildRules.Building:
+	var me: SnapshotCodec.PlayerSnap = my_snap()
+	var best: BuildRules.Building = null
+	var best_d: float = INF
+	for id: int in buildings:
+		var b: BuildRules.Building = buildings[id]
+		if b.team != my_team:
+			continue
+		if kind != 0 and b.kind != kind:
+			continue
+		if unbuilt_only and b.built:
+			continue
+		if built_only and not b.built:
+			continue
+		var d: float = BuildRules.distance_to_footprint(me.pos, b.pos, b.yaw, BuildRules.half_extents_of(b.kind)) if me != null else 0.0
+		if d < best_d:
+			best = b
+			best_d = d
+	return best
+
+
 # ================================ frame =====================================
 
 func _process(delta: float) -> void:
@@ -362,6 +482,7 @@ func _process(delta: float) -> void:
 				view.apply(frame, my_id, my_team, roster_names)
 				_update_mode()
 				_update_camera(delta)
+				_update_placement_ghost()
 				_update_hud()
 			else:
 				_hud.set_center("Waiting for the first snapshot …")
@@ -384,6 +505,8 @@ func _physics_process(_delta: float) -> void:
 		move = Vector2(Input.get_axis("move_left", "move_right"), Input.get_axis("move_back", "move_forward"))
 		if Input.is_action_pressed("jump"):
 			buttons |= NetProtocol.BUTTON_JUMP
+		if mode == Mode.INFANTRY and (Input.is_action_pressed("build") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+			buttons |= NetProtocol.BUTTON_BUILD
 	_input_seq += 1
 	net.send_input(_input_seq, move, look_yaw, look_pitch, buttons)
 
@@ -421,11 +544,17 @@ func _set_mode(m: Mode) -> void:
 			var me: SnapshotCodec.PlayerSnap = my_snap()
 			_cmd_focus = me.pos if me != null else map.command_posts[maxi(my_team, 0)]
 			_cmd_yaw = 0.0 if my_team != Teams.RED else PI
-			_hud.toast("You are the Commander. Right-click the ground to place a waypoint.", OK_COLOR)
+			_build_yaw = _cmd_yaw
+			_cmd_tool = CmdTool.WAYPOINT
+			_hud.toast("Commander: [1] Waypoint · [2] Refinery (%d) · [3] Factory (%d)." % [BuildRules.REFINERY_COST, BuildRules.FACTORY_COST], OK_COLOR)
 		Mode.INFANTRY:
+			_cmd_tool = CmdTool.WAYPOINT
+			view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
 			if old == Mode.DRIVER:
 				look_yaw = _orbit_yaw
 		Mode.DEAD:
+			_cmd_tool = CmdTool.WAYPOINT
+			view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
 			_hud.toast("You died — respawning in 3 s.", Hud.WARN_COLOR)
 	_apply_mouse_mode()
 
@@ -476,6 +605,72 @@ func _update_camera(delta: float) -> void:
 			_camera.rotation.x = lerpf(_camera.rotation.x, -0.9, delta)
 
 
+func _update_placement_ghost() -> void:
+	if mode != Mode.COMMANDER or _cmd_tool == CmdTool.WAYPOINT or bot_controlled or _hud.is_menu_open():
+		view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
+		_ghost_valid = false
+		_ghost_reason = ""
+		return
+	var mouse_pos: Vector2 = get_viewport().get_mouse_position()
+	var hit: Dictionary = _raycast_ground(mouse_pos)
+	if hit.is_empty():
+		view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
+		_ghost_valid = false
+		_ghost_reason = "Point at the ground to place a building."
+		return
+	var p: Vector3 = hit["position"]
+	if _cmd_tool == CmdTool.REFINERY:
+		var node_idx: int = BuildRules.nearest_resource_node(p, map.resource_nodes)
+		var show_pos: Vector3 = map.resource_nodes[node_idx] if node_idx >= 0 else p
+		_ghost_reason = BuildRules.check_place_refinery(true, p, map.bounds, map.resource_nodes, _buildings_list, team_resources)
+		if _ghost_reason == "":
+			for vid: int in view.vehicles:
+				if BuildRules.distance_to_footprint(view.vehicles[vid].pos, show_pos, 0.0, BuildRules.REFINERY_HALF_EXTENTS) < 2.8:
+					_ghost_reason = "Clear the tank off the Resource Node before placing a Refinery."
+					break
+		_ghost_valid = _ghost_reason == ""
+		view.set_placement_ghost(BuildRules.Kind.REFINERY, show_pos, 0.0, _ghost_valid)
+	elif _cmd_tool == CmdTool.FACTORY:
+		_ghost_reason = BuildRules.check_place_factory(true, p, _build_yaw, map.bounds, _buildings_list, my_team, team_resources, _forbidden_points, _forbidden_radii)
+		if _ghost_reason == "":
+			var heights := PackedFloat32Array()
+			var space: PhysicsDirectSpaceState3D = _camera.get_world_3d().direct_space_state
+			for sp: Vector3 in BuildRules.factory_sample_points(Vector3(p.x, 0.0, p.z), _build_yaw):
+				_cam_ray.from = Vector3(sp.x, 20.0, sp.z)
+				_cam_ray.to = Vector3(sp.x, -40.0, sp.z)
+				var gh: Dictionary = space.intersect_ray(_cam_ray)
+				heights.append((gh["position"] as Vector3).y if not gh.is_empty() else NAN)
+			_ghost_reason = BuildRules.check_flat_ground(heights)
+			if _ghost_reason == "":
+				_ghost_reason = _check_ghost_factory_clearance(Vector3(p.x, heights[0], p.z), _build_yaw)
+		_ghost_valid = _ghost_reason == ""
+		view.set_placement_ghost(BuildRules.Kind.FACTORY, p, _build_yaw, _ghost_valid)
+
+
+func _check_ghost_factory_clearance(pos: Vector3, yaw: float) -> String:
+	var space: PhysicsDirectSpaceState3D = _camera.get_world_3d().direct_space_state
+	var rot := Basis(Vector3.UP, yaw)
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0, 5.4, BuildRules.FACTORY_HALF_EXTENTS.z * 2.0)
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = hull
+	q.collision_mask = BodyFactory.LAYER_WORLD
+	q.transform = Transform3D(rot, pos + Vector3.UP * 3.05)
+	if not space.intersect_shape(q, 1).is_empty():
+		return "Space is blocked — move the Factory to clear ground."
+	for vid: int in view.vehicles:
+		if BuildRules.distance_to_footprint(view.vehicles[vid].pos, pos, yaw, BuildRules.FACTORY_HALF_EXTENTS) < 2.2:
+			return "Space is blocked — move the Factory to clear ground."
+	var exit_box := BoxShape3D.new()
+	exit_box.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0 - 1.2, 3.0, BuildRules.FACTORY_EXIT_LANE_LENGTH)
+	q.shape = exit_box
+	var exit_offset: Vector3 = rot * Vector3(0.0, 1.85, -(BuildRules.FACTORY_HALF_EXTENTS.z + BuildRules.FACTORY_EXIT_LANE_LENGTH * 0.5))
+	q.transform = Transform3D(rot, pos + exit_offset)
+	if not space.intersect_shape(q, 1).is_empty():
+		return "Factory exit would be blocked by an obstacle — rotate (R) or move it."
+	return ""
+
+
 func _update_hud() -> void:
 	_hud.set_center("")
 	var me: SnapshotCodec.PlayerSnap = my_snap()
@@ -483,14 +678,40 @@ func _update_hud() -> void:
 	var cmd_id: int = commander_of_team[my_team] if Teams.is_valid(my_team) else 0
 	var cmd_name: String = roster_names.get(cmd_id, "") if cmd_id != 0 else ""
 	_hud.set_status("%s · %s · %s\nCommander: %s" % [Teams.name_of(my_team).to_upper(), role, roster_names.get(my_id, _player_name), cmd_name if cmd_name != "" else "none"], Teams.color_of(my_team).lightened(0.35))
+	_hud.set_economy("RESOURCES: %d   (+%d / %d s)" % [team_resources, team_income, roundi(income_interval_sec)])
+	_hud.set_commander_bar(mode == Mode.COMMANDER, _cmd_tool, team_resources)
 
 	var hint: String = ""
+	var hint_color: Color = Color.WHITE
 	match mode:
 		Mode.INFANTRY:
-			_hud.set_help("WASD move · Space jump · Mouse look · E tank · C command (at Command Vehicle) · K respawn · F2 switch team · F8 bug report · Esc menu")
+			_hud.set_help("WASD move · Space jump · Hold LMB/F build · B buy tank (at Factory) · E tank · C command · K respawn · F2 team · F8 bug")
+			var unbuilt: BuildRules.Building = nearest_own_building(0, true, false)
+			var built_fac: BuildRules.Building = nearest_own_building(BuildRules.Kind.FACTORY, false, true)
 			var v: SnapshotCodec.VehicleSnap = own_team_vehicle()
-			if me != null and v != null and _flat(me.pos, v.pos) <= OrderRules.ENTER_VEHICLE_RANGE:
+			var near_tank: bool = me != null and v != null and _flat(me.pos, v.pos) <= OrderRules.ENTER_VEHICLE_RANGE
+			var near_unbuilt: bool = me != null and unbuilt != null and BuildRules.distance_to_footprint(me.pos, unbuilt.pos, unbuilt.yaw, BuildRules.half_extents_of(unbuilt.kind)) <= BuildRules.BUILD_EDGE_RANGE
+			var near_factory: bool = me != null and built_fac != null and BuildRules.distance_to_footprint(me.pos, built_fac.pos, built_fac.yaw, BuildRules.FACTORY_HALF_EXTENTS) <= BuildRules.BUY_EDGE_RANGE
+			if near_unbuilt:
+				var pct: int = roundi(unbuilt.progress * 100.0)
+				var building_now: bool = not _hud.is_menu_open() and (Input.is_action_pressed("build") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT))
+				hint = ("Building %s … %d%%" if building_now else "[LMB / F] Build %s (%d%%)") % [BuildRules.name_of(unbuilt.kind), pct]
+				hint_color = VisualFactory.ORDER_COLOR
+			elif near_tank and near_factory:
+				var tank_hint: String = "[E] Drive the tank" if v.driver == 0 else "Tank driver: %s" % roster_names.get(v.driver, "?")
+				hint = "%s  ·  [B] Buy tank (%d res)" % [tank_hint, BuildRules.TANK_COST]
+			elif near_tank:
 				hint = "[E] Drive the tank" if v.driver == 0 else "Tank driver: %s" % roster_names.get(v.driver, "?")
+			elif near_factory:
+				if BuildRules.is_point_in_factory_player_bay(me.pos, built_fac.pos, built_fac.yaw):
+					hint = "Step clear of the tank bay, then press [B] to buy tank (%d res)" % BuildRules.TANK_COST
+					hint_color = Hud.WARN_COLOR
+				elif team_resources < BuildRules.TANK_COST:
+					hint = "Buy tank: need %d more res (%d / %d)" % [BuildRules.TANK_COST - team_resources, team_resources, BuildRules.TANK_COST]
+					hint_color = Hud.WARN_COLOR
+				else:
+					hint = "[B] Buy tank (%d res)" % BuildRules.TANK_COST
+					hint_color = OK_COLOR
 			elif me != null and Teams.is_valid(my_team) and _flat(me.pos, map.command_posts[my_team]) <= OrderRules.COMMAND_POST_RANGE:
 				hint = "[C] Take command" if cmd_id == 0 else "%s is your Commander" % cmd_name
 		Mode.DRIVER:
@@ -499,12 +720,20 @@ func _update_hud() -> void:
 			if v != null:
 				hint = "%d km/h" % roundi(absf(v.speed) * 3.6)
 		Mode.COMMANDER:
-			_hud.set_help("Right-click ground: place waypoint · WASD pan · Q/E rotate · Wheel zoom · C leave command · F8 bug report")
-			hint = "COMMANDER VIEW"
+			_hud.set_help("1 Waypoint · 2 Refinery (%d) · 3 Factory (%d) · R rotate · Right-click waypoint/cancel · WASD pan · Q/E rotate cam · Wheel zoom · C leave" % [BuildRules.REFINERY_COST, BuildRules.FACTORY_COST])
+			match _cmd_tool:
+				CmdTool.WAYPOINT:
+					hint = "COMMANDER · Click ground to place Waypoint"
+				CmdTool.REFINERY:
+					hint = "Left-click Resource Node to place Refinery (-%d res) · Right-click cancel" % BuildRules.REFINERY_COST if _ghost_valid else _ghost_reason
+					hint_color = OK_COLOR if _ghost_valid else Hud.WARN_COLOR
+				CmdTool.FACTORY:
+					hint = "Left-click to place Vehicle Factory (-%d res) · [R] rotate · Right-click cancel" % BuildRules.FACTORY_COST if _ghost_valid else _ghost_reason
+					hint_color = OK_COLOR if _ghost_valid else Hud.WARN_COLOR
 		Mode.DEAD:
 			_hud.set_help("")
 			hint = "Respawning …"
-	_hud.set_hint(hint)
+	_hud.set_hint(hint, hint_color)
 
 	if waypoint_active:
 		var from: Vector3 = _focus_point()
@@ -543,7 +772,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	var motion := event as InputEventMouseMotion
 	if motion != null and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
-		var rel: Vector2 = motion.relative * ClientInput.MOUSE_SENSITIVITY
+		var rel: Vector2 = motion.relative * _mouse_sensitivity
 		if mode == Mode.DRIVER:
 			_orbit_yaw = wrapf(_orbit_yaw - rel.x, -PI, PI)
 			_orbit_pitch = clampf(_orbit_pitch - rel.y, -1.1, 0.35)
@@ -554,15 +783,36 @@ func _unhandled_input(event: InputEvent) -> void:
 	var click := event as InputEventMouseButton
 	if click != null and click.pressed and mode == Mode.COMMANDER:
 		match click.button_index:
-			MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT:
-				_place_waypoint_at_screen(click.position)
+			MOUSE_BUTTON_LEFT:
+				_handle_commander_left_click(click.position)
+			MOUSE_BUTTON_RIGHT:
+				if _cmd_tool != CmdTool.WAYPOINT:
+					_cmd_tool = CmdTool.WAYPOINT
+				else:
+					_place_waypoint_at_screen(click.position)
 			MOUSE_BUTTON_WHEEL_UP:
 				_cmd_height = clampf(_cmd_height * 0.9, CMD_MIN_HEIGHT, CMD_MAX_HEIGHT)
 			MOUSE_BUTTON_WHEEL_DOWN:
 				_cmd_height = clampf(_cmd_height * 1.1, CMD_MIN_HEIGHT, CMD_MAX_HEIGHT)
 		return
+	if mode == Mode.COMMANDER:
+		if event.is_action_pressed("cmd_tool_order"):
+			_select_cmd_tool(CmdTool.WAYPOINT)
+			return
+		elif event.is_action_pressed("cmd_tool_refinery"):
+			_select_cmd_tool(CmdTool.REFINERY)
+			return
+		elif event.is_action_pressed("cmd_tool_factory"):
+			_select_cmd_tool(CmdTool.FACTORY)
+			return
+		elif event.is_action_pressed("cmd_rotate_build") and _cmd_tool == CmdTool.FACTORY:
+			_build_yaw = wrapf(_build_yaw + PI * 0.25, -PI, PI)
+			return
 	if event.is_action_pressed("use") and mode != Mode.COMMANDER:
 		request_action(NetProtocol.Action.USE_VEHICLE)
+	elif event.is_action_pressed("buy_vehicle"):
+		var fac: BuildRules.Building = nearest_own_building(BuildRules.Kind.FACTORY, false, false)
+		request_action(NetProtocol.Action.BUY_VEHICLE, Vector3.ZERO, 0.0, fac.id if fac != null else 0)
 	elif event.is_action_pressed("command"):
 		request_action(NetProtocol.Action.TOGGLE_COMMAND)
 	elif event.is_action_pressed("respawn"):
@@ -571,11 +821,33 @@ func _unhandled_input(event: InputEvent) -> void:
 		request_action(NetProtocol.Action.SWITCH_TEAM)
 
 
+func _select_cmd_tool(tool: int) -> void:
+	if tool == CmdTool.REFINERY:
+		_cmd_tool = CmdTool.REFINERY
+	elif tool == CmdTool.FACTORY:
+		_cmd_tool = CmdTool.FACTORY
+		_build_yaw = _cmd_yaw
+	else:
+		_cmd_tool = CmdTool.WAYPOINT
+
+
+func _handle_commander_left_click(screen_pos: Vector2) -> void:
+	var hit: Dictionary = _raycast_ground(screen_pos)
+	if hit.is_empty():
+		_hud.toast("Click on the ground.", Hud.WARN_COLOR)
+		return
+	var p: Vector3 = hit["position"]
+	match _cmd_tool:
+		CmdTool.WAYPOINT:
+			request_action(NetProtocol.Action.PLACE_WAYPOINT, p)
+		CmdTool.REFINERY:
+			request_action(NetProtocol.Action.PLACE_REFINERY, p)
+		CmdTool.FACTORY:
+			request_action(NetProtocol.Action.PLACE_FACTORY, p, _build_yaw)
+
+
 func _place_waypoint_at_screen(screen_pos: Vector2) -> void:
-	var from: Vector3 = _camera.project_ray_origin(screen_pos)
-	_cam_ray.from = from
-	_cam_ray.to = from + _camera.project_ray_normal(screen_pos) * 1000.0
-	var hit: Dictionary = _camera.get_world_3d().direct_space_state.intersect_ray(_cam_ray)
+	var hit: Dictionary = _raycast_ground(screen_pos)
 	if hit.is_empty():
 		_hud.toast("Click on the ground to place a waypoint.", Hud.WARN_COLOR)
 		return
@@ -583,9 +855,21 @@ func _place_waypoint_at_screen(screen_pos: Vector2) -> void:
 	request_action(NetProtocol.Action.PLACE_WAYPOINT, p)
 
 
+func _raycast_ground(screen_pos: Vector2) -> Dictionary:
+	var from: Vector3 = _camera.project_ray_origin(screen_pos)
+	_cam_ray.from = from
+	_cam_ray.to = from + _camera.project_ray_normal(screen_pos) * 1000.0
+	return _camera.get_world_3d().direct_space_state.intersect_ray(_cam_ray)
+
+
 func _set_menu_open(open: bool) -> void:
 	_hud.set_menu_open(open)
 	_apply_mouse_mode()
+
+
+func _on_sensitivity_changed(value: float) -> void:
+	_mouse_sensitivity = ClientInput.clamp_sensitivity(value)
+	ClientInput.save_mouse_sensitivity(_mouse_sensitivity)
 
 
 # ============================== diagnostics =================================
@@ -652,6 +936,7 @@ func _finish_bug_report(bug_id: String) -> void:
 		"position": str(me.pos) if me != null else "",
 		"last_server_tick": latest.tick if latest != null else -1,
 		"waypoint": {"active": waypoint_active, "serial": waypoint_serial, "pos": str(waypoint_pos)},
+		"economy": {"resources": team_resources, "income_per_interval": team_income, "buildings": buildings.size()},
 	}
 	var path: String = BugReporter.write_bundle(bug_id, info, events.tail(), _bug_server_lines)
 	if path == "":

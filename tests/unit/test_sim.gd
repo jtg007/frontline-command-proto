@@ -30,6 +30,17 @@ func test_tank_speed_limits_and_coasting() -> void:
 	check_near(speed, -TankDriveModel.MAX_REVERSE_SPEED, 0.001, "reverse limit")
 	var braking: float = TankDriveModel.step_speed(10.0, -1.0, DT)
 	check(braking < 10.0 and braking > 0.0, "opposite throttle brakes first")
+	var one_sec: float = 0.0
+	for i: int in range(30):
+		one_sec = TankDriveModel.step_speed(one_sec, 1.0, DT)
+	check(one_sec >= 10.0, "tank accelerates briskly within 1 s")
+
+
+func test_mouse_sensitivity_clamping() -> void:
+	check_near(ClientInput.clamp_sensitivity(NAN), ClientInput.MOUSE_SENSITIVITY, 0.00001, "NaN falls back to default")
+	check_near(ClientInput.clamp_sensitivity(0.0), ClientInput.MIN_MOUSE_SENSITIVITY, 0.00001, "clamps low")
+	check_near(ClientInput.clamp_sensitivity(1.0), ClientInput.MAX_MOUSE_SENSITIVITY, 0.00001, "clamps high")
+	check_near(ClientInput.clamp_sensitivity(0.0015), 0.0015, 0.00001, "preserves in-range value")
 
 
 func test_tank_steering_direction() -> void:

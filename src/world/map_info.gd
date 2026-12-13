@@ -3,7 +3,7 @@ extends RefCounted
 ## Gameplay data read from a map scene's `Markers` node. Map scenes contain only
 ## geometry + markers (no scripts), so mappers can edit them in the Godot editor.
 ##
-## Marker names: Spawn_T<team>, CommandPost_T<team>, VehicleSpawn_T<team>[_n],
+## Marker names: Spawn_T<team>, CommandPost_T<team>, FactorySite_T<team>, VehicleSpawn_T<team>[_n],
 ## ResourceNode_<n>, TestWaypoint. Root metadata: map_id (String), bounds (AABB).
 
 const DEFAULT_MAP: String = "res://maps/greybox_01/greybox_01.tscn"
@@ -13,6 +13,7 @@ var root: Node3D
 var bounds: AABB = AABB(Vector3(-100, -20, -100), Vector3(200, 80, 200))
 var spawns: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
 var command_posts: Array[Vector3] = [Vector3.ZERO, Vector3.ZERO]
+var factory_sites: Array[Transform3D] = [Transform3D.IDENTITY, Transform3D.IDENTITY]
 var vehicle_spawns: Array[Transform3D] = []
 var vehicle_spawn_teams: PackedInt32Array = PackedInt32Array()
 var resource_nodes: Array[Vector3] = []
@@ -49,6 +50,8 @@ static func from_root(scene_root: Node3D) -> MapInfo:
 			info.spawns[team] = marker.global_position
 		elif n.begins_with("CommandPost_T"):
 			info.command_posts[team] = marker.global_position
+		elif n.begins_with("FactorySite_T"):
+			info.factory_sites[team] = marker.global_transform
 		elif n.begins_with("VehicleSpawn_T"):
 			info.vehicle_spawns.append(marker.global_transform)
 			info.vehicle_spawn_teams.append(team)

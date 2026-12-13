@@ -39,7 +39,7 @@ for platform in linux windows; do
   stage="build/stage/${name}-${platform}"
   mkdir -p "$stage"
   cp -r build/"$platform"/* "$stage"/
-  cp docs/PLAYTEST_1.md "$stage/HOW_TO_PLAY.md"
+  cp docs/PLAYTEST_2.md "$stage/HOW_TO_PLAY.md"
   cp LICENSE "$stage/"
   (cd build/stage && python3 -m zipfile -c "../../dist/${name}-${platform}.zip" "${name}-${platform}")
 done

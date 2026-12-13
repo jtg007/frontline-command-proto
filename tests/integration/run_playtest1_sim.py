@@ -54,7 +54,7 @@ def main() -> int:
         logs[name] = log
         return subprocess.Popen(base + ["--"] + user_args, stdout=log, stderr=subprocess.STDOUT)
 
-    server = spawn("server", ["--server", f"--port={args.port}", "--exit-when-empty",
+    server = spawn("server", ["--server", "--starter-tank", f"--port={args.port}", "--exit-when-empty",
                               f"--test-timeout={args.timeout}", f"--test-out={out / 'server.json'}"])
     deadline = time.time() + 20
     while time.time() < deadline:

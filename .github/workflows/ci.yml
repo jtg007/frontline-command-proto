@@ -38,8 +38,11 @@ jobs:
       - name: Unit tests
         run: godot --headless --path . -s tests/run_unit_tests.gd
 
-      - name: Playtest 1 simulation (server + 3 headless clients over ENet)
+      - name: Playtest 1 simulation (Steps A–C regression over ENet)
         run: python3 tests/integration/run_playtest1_sim.py --godot godot
+
+      - name: Playtest 2 simulation (Steps D–F economy, building, tank buy over ENet)
+        run: python3 tests/integration/run_playtest2_sim.py --godot godot
 
       - name: Upload test logs
         if: always()

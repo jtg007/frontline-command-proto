@@ -12,6 +12,7 @@ extends RefCounted
 ##   --test-out=path.json     write automated test results here
 ##   --test-timeout=90        abort automated test after N seconds
 ##   --exit-when-empty        server: quit when the last player leaves (CI)
+##   --starter-tank           server: pre-spawn one tank per team at start (Playtest 1 sim)
 ##   --screenshot-dir=path    bot clients with a window save PNGs at key test steps
 
 var is_server: bool = false
@@ -24,6 +25,7 @@ var bot: String = ""
 var test_out: String = ""
 var test_timeout: float = 0.0
 var exit_when_empty: bool = false
+var starter_tank: bool = false
 var screenshot_dir: String = ""
 
 
@@ -57,6 +59,8 @@ static func parse(args: PackedStringArray) -> LaunchArgs:
 				result.test_timeout = value.to_float()
 			"--exit-when-empty":
 				result.exit_when_empty = true
+			"--starter-tank":
+				result.starter_tank = true
 			"--screenshot-dir":
 				result.screenshot_dir = value
 	if OS.has_feature("dedicated_server"):

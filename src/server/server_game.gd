@@ -2,9 +2,10 @@ class_name ServerGame
 extends Node
 ## Authoritative dedicated server (Stage-1 netcode).
 ##
-## Owns ALL gameplay state: players, vehicles, seats, Commander, waypoints.
+## Owns ALL gameplay state: players, vehicles, seats, Commander, waypoints,
+## team resources, Refineries, Vehicle Factories, and vehicle purchases.
 ## Clients only send inputs (30 Hz) and numbered intents; the server answers with
-## snapshots (15 Hz), team-private orders and plain-English intent results.
+## snapshots (15 Hz), team-private orders/economy, building updates, and plain-English results.
 ##
 ## CPU rule: one fixed tick here steps every body from flat collections —
 ## bodies carry no scripts and there is no per-entity _physics_process.
@@ -12,6 +13,7 @@ extends Node
 const KILL_Y: float = -25.0
 const RESPAWN_DELAY_TICKS: int = NetProtocol.TICK_RATE * 3
 const WAYPOINT_CHECK_INTERVAL_TICKS: int = 5
+const BUILD_PROGRESS_SYNC_TICKS: int = 3
 const VEHICLE_GRAVITY: float = 20.0
 const DRIVER_SEAT_OFFSET: Vector3 = Vector3(0.0, 1.4, 0.0)
 
@@ -60,8 +62,13 @@ var players: Dictionary[int, ServerPlayer] = {}
 var vehicles: Array[ServerVehicle] = []
 var commanders: PackedInt32Array = PackedInt32Array([0, 0])
 var waypoints: Array[TeamWaypoint] = [TeamWaypoint.new(), TeamWaypoint.new()]
-## Diagnostics / CI: how many waypoint messages each peer received, split by waypoint team.
+var team_resources: PackedInt32Array = PackedInt32Array([BuildRules.STARTING_RESOURCES, BuildRules.STARTING_RESOURCES])
+var buildings: Array[BuildRules.Building] = []
+## Diagnostics / CI: how many team-private messages each peer received, split by team.
 var waypoint_sends: Dictionary[int, PackedInt32Array] = {}
+var economy_sends: Dictionary[int, PackedInt32Array] = {}
+var refinery_payout_count: PackedInt32Array = PackedInt32Array([0, 0])
+var tank_purchases: PackedInt32Array = PackedInt32Array([0, 0])
 
 var _net: NetBridge
 var _world: Node3D
@@ -72,6 +79,13 @@ var _action_limiter: RateLimiter = RateLimiter.new(8.0, 4.0)
 var _waypoint_limiter: RateLimiter = RateLimiter.new(6.0, 3.0)
 var _debug_limiter: RateLimiter = RateLimiter.new(2.0, 0.2)
 var _ray: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.new()
+var _building_bodies: Dictionary[int, StaticBody3D] = {}
+var _builders_by_id: Dictionary[int, int] = {}
+var _forbidden_points: Array[Vector3] = []
+var _forbidden_radii: PackedFloat32Array = PackedFloat32Array()
+var _next_building_id: int = 1
+var _next_vehicle_id: int = 1
+var _buildings_dirty: bool = false
 var _had_players: bool = false
 var _start_msec: int = 0
 
@@ -84,8 +98,11 @@ func start(args: LaunchArgs, net: NetBridge, world: Node3D) -> Error:
 	map = MapInfo.load_into(world)
 	if map == null:
 		return ERR_FILE_NOT_FOUND
-	for i: int in range(map.vehicle_spawns.size()):
-		_spawn_vehicle(i + 1, map.vehicle_spawn_teams[i], map.vehicle_spawns[i])
+	_forbidden_points = BuildRules.map_forbidden_points(map)
+	_forbidden_radii = BuildRules.map_forbidden_radii(map)
+	if args.starter_tank:
+		for i: int in range(map.vehicle_spawns.size()):
+			_spawn_vehicle(map.vehicle_spawn_teams[i], map.vehicle_spawns[i])
 
 	var peer := ENetMultiplayerPeer.new()
 	var err: Error = peer.create_server(args.port, args.max_players, NetProtocol.ENET_CHANNELS)
@@ -155,6 +172,8 @@ func _on_hello(peer_id: int, protocol: int, build_id: String, player_name: Strin
 	events.add("JOIN", "%s (peer %d) joined %s" % [p.name, peer_id, Teams.name_of(p.team)])
 	_net.send_welcome(peer_id, p.team, BuildInfo.build_id(), map.map_id, tick)
 	_send_waypoint_to(peer_id, p.team)
+	_send_economy_to(peer_id, p.team)
+	_send_buildings_to(peer_id)
 	_broadcast_roster()
 	_broadcast_notice("%s joined %s." % [p.name, Teams.name_of(p.team)])
 
@@ -182,17 +201,20 @@ func _on_input(peer_id: int, seq: int, move: Vector2, yaw: float, pitch: float, 
 	p.buttons = buttons
 
 
-func _on_action(peer_id: int, request_id: int, action: int, arg: Vector3) -> void:
+func _on_action(peer_id: int, request_id: int, action: int, pos: Vector3, yaw: float, target_id: int) -> void:
 	if not players.has(peer_id):
 		return
-	match _ledger.classify(peer_id, request_id):
+	var limiter: RateLimiter = _waypoint_limiter if action == NetProtocol.Action.PLACE_WAYPOINT else _action_limiter
+	var verdict: RequestLedger.Verdict = _ledger.classify(peer_id, request_id)
+	match verdict:
 		RequestLedger.Verdict.DUPLICATE:
+			if not limiter.allow(peer_id, _now()):
+				return  # Rate-limit duplicate spam without polluting logs or changing ledger state.
 			events.add("DUP", "peer %d repeated request %d — not executed again" % [peer_id, request_id], players[peer_id].team)
 			_net.send_action_result(peer_id, request_id, _ledger.cached_ok(peer_id), _ledger.cached_message(peer_id))
 			return
 		RequestLedger.Verdict.STALE:
 			return
-	var limiter: RateLimiter = _waypoint_limiter if action == NetProtocol.Action.PLACE_WAYPOINT else _action_limiter
 	if not limiter.allow(peer_id, _now()):
 		_finish(peer_id, request_id, false, "Slow down — too many requests.")
 		return
@@ -204,11 +226,17 @@ func _on_action(peer_id: int, request_id: int, action: int, arg: Vector3) -> voi
 		NetProtocol.Action.TOGGLE_COMMAND:
 			reason = _do_toggle_command(p)
 		NetProtocol.Action.PLACE_WAYPOINT:
-			reason = _do_place_waypoint(p, arg)
+			reason = _do_place_waypoint(p, pos)
 		NetProtocol.Action.RESPAWN:
 			reason = _do_respawn_request(p)
 		NetProtocol.Action.SWITCH_TEAM:
 			reason = _do_switch_team(p)
+		NetProtocol.Action.PLACE_REFINERY:
+			reason = _do_place_refinery(p, pos)
+		NetProtocol.Action.PLACE_FACTORY:
+			reason = _do_place_factory(p, pos, yaw)
+		NetProtocol.Action.BUY_VEHICLE:
+			reason = _do_buy_vehicle(p, target_id)
 		_:
 			reason = "Unknown action."
 	_finish(peer_id, request_id, reason == "", reason)
@@ -295,9 +323,138 @@ func _do_switch_team(p: ServerPlayer) -> String:
 	p.team = Teams.other(p.team)
 	_respawn(p)
 	events.add("TEAM", "%s switched to %s" % [p.name, Teams.name_of(p.team)])
-	_send_waypoint_to(p.peer_id, p.team)
+	# Roster MUST go first on reliable channel 0 so the client updates my_team before team-scoped updates arrive.
 	_broadcast_roster()
+	_send_waypoint_to(p.peer_id, p.team)
+	_send_economy_to(p.peer_id, p.team)
 	_broadcast_notice("%s switched to %s." % [p.name, Teams.name_of(p.team)])
+	return ""
+
+
+func _do_place_refinery(p: ServerPlayer, pos: Vector3) -> String:
+	var reason: String = BuildRules.check_place_refinery(p.is_commander, pos, map.bounds, map.resource_nodes, buildings, team_resources[p.team])
+	if reason != "":
+		return reason
+	var node_idx: int = BuildRules.nearest_resource_node(pos, map.resource_nodes)
+	var b_pos: Vector3 = _ground_point(map.resource_nodes[node_idx])
+	for v: ServerVehicle in vehicles:
+		if BuildRules.distance_to_footprint(v.body.global_position, b_pos, 0.0, BuildRules.REFINERY_HALF_EXTENTS) < 2.8:
+			return "Clear the tank off the Resource Node before placing a Refinery."
+	team_resources[p.team] -= BuildRules.REFINERY_COST
+	var b := BuildRules.Building.new()
+	b.id = _next_building_id
+	_next_building_id += 1
+	b.kind = BuildRules.Kind.REFINERY
+	b.team = p.team
+	b.pos = b_pos
+	b.yaw = 0.0
+	b.progress = 0.0
+	b.built = false
+	b.node_index = node_idx
+	b.next_payout_tick = -1
+	buildings.append(b)
+	var body: StaticBody3D = BodyFactory.make_refinery_body(false)
+	body.name = "Building_%d" % b.id
+	body.position = b.pos
+	_world.add_child(body)
+	_building_bodies[b.id] = body
+	events.add("BUILD", "%s placed Refinery #%d on node %d (-%d res, balance %d)" % [p.name, b.id, node_idx, BuildRules.REFINERY_COST, team_resources[p.team]], p.team)
+	_broadcast_economy(p.team)
+	_broadcast_buildings()
+	_broadcast_team_notice(p.team, "%s placed a Refinery blueprint (-%d res). Walk up and hold LMB or F to build it." % [p.name, BuildRules.REFINERY_COST])
+	return ""
+
+
+func _do_place_factory(p: ServerPlayer, pos: Vector3, yaw: float) -> String:
+	var reason: String = BuildRules.check_place_factory(p.is_commander, pos, yaw, map.bounds, buildings, p.team, team_resources[p.team], _forbidden_points, _forbidden_radii)
+	if reason != "":
+		return reason
+	var clean_yaw: float = BuildRules.normalize_yaw(yaw)
+	var flat_pos := Vector3(pos.x, 0.0, pos.z)
+	var samples: Array[Vector3] = BuildRules.factory_sample_points(flat_pos, clean_yaw)
+	var heights := PackedFloat32Array()
+	for sp: Vector3 in samples:
+		heights.append(_ground_height_or_nan(sp, 20.0))
+	reason = BuildRules.check_flat_ground(heights)
+	if reason != "":
+		return reason
+	var b_pos := Vector3(pos.x, heights[0], pos.z)
+	reason = _check_factory_placement_clearance(b_pos, clean_yaw)
+	if reason != "":
+		return reason
+	team_resources[p.team] -= BuildRules.FACTORY_COST
+	var b := BuildRules.Building.new()
+	b.id = _next_building_id
+	_next_building_id += 1
+	b.kind = BuildRules.Kind.FACTORY
+	b.team = p.team
+	b.pos = b_pos
+	b.yaw = clean_yaw
+	b.progress = 0.0
+	b.built = false
+	b.node_index = -1
+	buildings.append(b)
+	var body: StaticBody3D = BodyFactory.make_factory_body(false)
+	body.name = "Building_%d" % b.id
+	body.transform = Transform3D(Basis(Vector3.UP, clean_yaw), b_pos)
+	_world.add_child(body)
+	_building_bodies[b.id] = body
+	events.add("BUILD", "%s placed Vehicle Factory #%d at (%.1f, %.1f, %.1f) yaw %.2f (-%d res, balance %d)" % [p.name, b.id, b_pos.x, b_pos.y, b_pos.z, clean_yaw, BuildRules.FACTORY_COST, team_resources[p.team]], p.team)
+	_broadcast_economy(p.team)
+	_broadcast_buildings()
+	_broadcast_team_notice(p.team, "%s placed a Vehicle Factory blueprint (-%d res). Walk up and hold LMB or F to build it." % [p.name, BuildRules.FACTORY_COST])
+	return ""
+
+
+func _do_buy_vehicle(p: ServerPlayer, target_id: int) -> String:
+	var factory: BuildRules.Building = null
+	var dist: float = INF
+	if target_id != 0:
+		var candidate: BuildRules.Building = _building_by_id(target_id)
+		if candidate != null and candidate.kind == BuildRules.Kind.FACTORY:
+			factory = candidate
+			dist = BuildRules.distance_to_footprint(p.body.global_position, factory.pos, factory.yaw, BuildRules.FACTORY_HALF_EXTENTS)
+	else:
+		# Prefer the nearest own-team Factory; fall back to any Factory so enemy refusal is clear.
+		for pass_idx: int in range(2):
+			for b: BuildRules.Building in buildings:
+				if b.kind != BuildRules.Kind.FACTORY:
+					continue
+				if pass_idx == 0 and b.team != p.team:
+					continue
+				var d: float = BuildRules.distance_to_footprint(p.body.global_position, b.pos, b.yaw, BuildRules.FACTORY_HALF_EXTENTS)
+				if d < dist:
+					factory = b
+					dist = d
+			if factory != null:
+				break
+	var has_factory: bool = factory != null
+	var same_team: bool = has_factory and factory.team == p.team
+	var factory_built: bool = has_factory and factory.built
+	var factory_progress: float = factory.progress if has_factory else 0.0
+	var blocked_reason: String = _check_factory_exit_clear(factory, p) if (has_factory and same_team and factory_built) else ""
+	var reason: String = BuildRules.check_buy_vehicle(
+		p.alive,
+		p.is_commander,
+		p.vehicle_id != 0,
+		has_factory,
+		same_team,
+		dist,
+		factory_built,
+		factory_progress,
+		_team_vehicle_count(p.team),
+		team_resources[p.team],
+		blocked_reason
+	)
+	if reason != "":
+		return reason
+	team_resources[p.team] -= BuildRules.TANK_COST
+	var spawn_xf: Transform3D = BuildRules.factory_spawn_transform(factory.pos, factory.yaw)
+	var v: ServerVehicle = _spawn_vehicle(p.team, spawn_xf)
+	tank_purchases[p.team] += 1
+	events.add("BUY", "%s bought tank #%d at Factory #%d (-%d res, balance %d)" % [p.name, v.id, factory.id, BuildRules.TANK_COST, team_resources[p.team]], p.team)
+	_broadcast_economy(p.team)
+	_broadcast_team_notice(p.team, "%s bought a tank (-%d res). Walk up and press E to drive." % [p.name, BuildRules.TANK_COST])
 	return ""
 
 
@@ -360,6 +517,7 @@ func _physics_process(delta: float) -> void:
 	events.current_tick = tick
 	_step_players(delta)
 	_step_vehicles(delta)
+	_step_buildings(delta)
 	_step_respawns()
 	if tick % WAYPOINT_CHECK_INTERVAL_TICKS == 0:
 		_check_waypoints_reached()
@@ -437,6 +595,223 @@ func _step_respawns() -> void:
 		var p: ServerPlayer = players[peer_id]
 		if not p.alive and p.respawn_at_tick >= 0 and tick >= p.respawn_at_tick:
 			_respawn(p)
+
+
+## Centralized construction + Refinery income tick (flat arrays, no per-building scripts).
+func _step_buildings(delta: float) -> void:
+	if buildings.is_empty():
+		return
+	var has_unbuilt: bool = false
+	for b: BuildRules.Building in buildings:
+		if not b.built:
+			has_unbuilt = true
+			break
+	if has_unbuilt:
+		_builders_by_id.clear()
+		for peer_id: int in players:
+			var p: ServerPlayer = players[peer_id]
+			if not p.alive or p.is_commander or p.vehicle_id != 0:
+				continue
+			if (p.buttons & NetProtocol.BUTTON_BUILD) == 0:
+				continue
+			var target: BuildRules.Building = _nearest_unbuilt_for(p)
+			if target != null:
+				_builders_by_id[target.id] = _builders_by_id.get(target.id, 0) + 1
+
+	var completed_any: bool = false
+	var paid_blue: int = 0
+	var paid_red: int = 0
+	for b: BuildRules.Building in buildings:
+		if not b.built:
+			var count: int = _builders_by_id.get(b.id, 0) if has_unbuilt else 0
+			if count > 0:
+				var before: float = b.progress
+				b.progress = BuildRules.step_build_progress(b.progress, b.kind, count, delta)
+				if b.progress > before:
+					_buildings_dirty = true
+				if b.progress >= 1.0:
+					_complete_building(b)
+					completed_any = true
+		else:
+			var payout: int = BuildRules.step_refinery_payout(b, tick)
+			if payout > 0:
+				team_resources[b.team] += payout
+				if b.team == Teams.BLUE:
+					paid_blue += payout
+				else:
+					paid_red += payout
+				refinery_payout_count[b.team] += 1
+
+	if paid_blue > 0:
+		events.add("ECON", "%s received +%d res (balance %d)" % [Teams.name_of(Teams.BLUE), paid_blue, team_resources[Teams.BLUE]], Teams.BLUE)
+		_broadcast_economy(Teams.BLUE)
+	if paid_red > 0:
+		events.add("ECON", "%s received +%d res (balance %d)" % [Teams.name_of(Teams.RED), paid_red, team_resources[Teams.RED]], Teams.RED)
+		_broadcast_economy(Teams.RED)
+
+	if completed_any:
+		_broadcast_buildings()
+		_buildings_dirty = false
+	elif _buildings_dirty and tick % BUILD_PROGRESS_SYNC_TICKS == 0:
+		_broadcast_buildings()
+		_buildings_dirty = false
+
+
+func _complete_building(b: BuildRules.Building) -> void:
+	b.progress = 1.0
+	b.built = true
+	if _building_bodies.has(b.id):
+		BodyFactory.set_building_collision(_building_bodies[b.id], true)
+	if b.kind == BuildRules.Kind.REFINERY:
+		b.next_payout_tick = tick + BuildRules.REFINERY_INTERVAL_TICKS
+		_nudge_entities_out_of_refinery(b)
+		_broadcast_economy(b.team)
+		_broadcast_team_notice(b.team, "Refinery complete — earning +%d res every %d s." % [BuildRules.REFINERY_PAYOUT, roundi(BuildRules.payout_interval_sec())])
+	elif b.kind == BuildRules.Kind.FACTORY:
+		_nudge_entities_out_of_factory_walls(b)
+		_broadcast_team_notice(b.team, "Vehicle Factory complete — walk up and press B to buy a tank (%d res)." % BuildRules.TANK_COST)
+	events.add("BUILD", "%s #%d completed for %s" % [BuildRules.name_of(b.kind), b.id, Teams.name_of(b.team)], b.team)
+
+
+func _nearest_unbuilt_for(p: ServerPlayer) -> BuildRules.Building:
+	var best: BuildRules.Building = null
+	var best_d: float = BuildRules.BUILD_EDGE_RANGE
+	for b: BuildRules.Building in buildings:
+		if b.built or b.team != p.team:
+			continue
+		var d: float = BuildRules.distance_to_footprint(p.body.global_position, b.pos, b.yaw, BuildRules.half_extents_of(b.kind))
+		if d <= best_d:
+			best = b
+			best_d = d
+	return best
+
+
+func _nudge_entities_out_of_refinery(b: BuildRules.Building) -> void:
+	for peer_id: int in players:
+		var p: ServerPlayer = players[peer_id]
+		if not p.alive or p.is_commander or p.vehicle_id != 0:
+			continue
+		var candidate: Vector3 = BuildRules.nudge_outside_footprint(p.body.global_position, b.pos, b.yaw, BuildRules.REFINERY_HALF_EXTENTS)
+		if not candidate.is_equal_approx(p.body.global_position):
+			p.body.global_position = _safe_player_spot(candidate, b.pos + Vector3.UP * 4.5)
+	for v: ServerVehicle in vehicles:
+		if BuildRules.distance_to_footprint(v.body.global_position, b.pos, b.yaw, BuildRules.REFINERY_HALF_EXTENTS) < 3.4:
+			v.body.global_position = BuildRules.nudge_outside_footprint(v.body.global_position, b.pos, b.yaw, BuildRules.REFINERY_HALF_EXTENTS, 3.6)
+			v.speed = 0.0
+			v.body.velocity = Vector3.ZERO
+
+
+func _nudge_entities_out_of_factory_walls(b: BuildRules.Building) -> void:
+	var rot := Basis(Vector3.UP, b.yaw)
+	for peer_id: int in players:
+		var p: ServerPlayer = players[peer_id]
+		if not p.alive or p.is_commander or p.vehicle_id != 0:
+			continue
+		var local: Vector2 = BuildRules.to_local_xz(p.body.global_position, b.pos, b.yaw)
+		var nudged := local
+		var changed: bool = false
+		if local.y >= -7.5 and local.y <= 8.0:
+			if absf(local.x + 4.75) < 0.85:
+				nudged.x = -5.8 if local.x < -4.75 else -3.6
+				changed = true
+			elif absf(local.x - 4.75) < 0.85:
+				nudged.x = 5.8 if local.x > 4.75 else 3.6
+				changed = true
+		if absf(local.x) <= 5.6 and absf(local.y - 7.25) < 0.85:
+			nudged.y = 8.3 if local.y > 7.25 else 6.0
+			changed = true
+		if changed:
+			var off: Vector3 = rot * Vector3(nudged.x, 0.0, nudged.y)
+			var dest := Vector3(b.pos.x + off.x, p.body.global_position.y, b.pos.z + off.z)
+			# Fall back to the open interior bay if the exterior side happens to touch map cover.
+			var bay_fallback: Vector3 = b.pos + rot * Vector3(clampf(local.x, -3.2, 3.2), 0.0, clampf(local.y, -6.0, 5.5))
+			p.body.global_position = _safe_player_spot(dest, bay_fallback)
+	# Also ensure any tank parked across a Factory wall blueprint is pushed cleanly into the open bay or outside.
+	for v: ServerVehicle in vehicles:
+		var local: Vector2 = BuildRules.to_local_xz(v.body.global_position, b.pos, b.yaw)
+		var nudged := local
+		var changed: bool = false
+		if local.y >= -9.0 and local.y <= 9.5:
+			if absf(local.x + 4.75) < 2.6:
+				nudged.x = -7.8 if local.x < -4.75 else -1.8
+				changed = true
+			elif absf(local.x - 4.75) < 2.6:
+				nudged.x = 7.8 if local.x > 4.75 else 1.8
+				changed = true
+		if absf(local.x) <= 7.0 and absf(local.y - 7.25) < 2.8:
+			nudged.y = 10.6 if local.y > 7.25 else 3.8
+			changed = true
+		if changed:
+			var off: Vector3 = rot * Vector3(nudged.x, 0.0, nudged.y)
+			v.body.global_position = Vector3(b.pos.x + off.x, v.body.global_position.y, b.pos.z + off.z)
+			v.speed = 0.0
+			v.body.velocity = Vector3.ZERO
+
+
+func _safe_player_spot(preferred: Vector3, fallback: Vector3) -> Vector3:
+	var shape := CapsuleShape3D.new()
+	shape.radius = BodyFactory.PLAYER_RADIUS
+	shape.height = BodyFactory.PLAYER_HEIGHT
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = shape
+	q.collision_mask = BodyFactory.LAYER_WORLD | BodyFactory.LAYER_VEHICLES
+	var space: PhysicsDirectSpaceState3D = _world.get_world_3d().direct_space_state
+	q.transform = Transform3D(Basis(), preferred + Vector3.UP * (BodyFactory.PLAYER_HEIGHT * 0.5 + 0.05))
+	if space.intersect_shape(q, 1).is_empty():
+		return preferred
+	q.transform = Transform3D(Basis(), fallback + Vector3.UP * (BodyFactory.PLAYER_HEIGHT * 0.5 + 0.05))
+	if space.intersect_shape(q, 1).is_empty():
+		return fallback
+	return fallback + Vector3.UP * 2.0
+
+
+func _check_factory_placement_clearance(pos: Vector3, yaw: float) -> String:
+	var space: PhysicsDirectSpaceState3D = _world.get_world_3d().direct_space_state
+	var rot := Basis(Vector3.UP, yaw)
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0, 5.4, BuildRules.FACTORY_HALF_EXTENTS.z * 2.0)
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = hull
+	q.collision_mask = BodyFactory.LAYER_WORLD | BodyFactory.LAYER_VEHICLES
+	q.transform = Transform3D(rot, pos + Vector3.UP * 3.05)
+	if not space.intersect_shape(q, 1).is_empty():
+		return "Space is blocked — move the Factory to clear ground."
+	var exit_box := BoxShape3D.new()
+	exit_box.size = Vector3(BuildRules.FACTORY_HALF_EXTENTS.x * 2.0 - 1.2, 3.0, BuildRules.FACTORY_EXIT_LANE_LENGTH)
+	q.shape = exit_box
+	q.collision_mask = BodyFactory.LAYER_WORLD
+	var exit_offset: Vector3 = rot * Vector3(0.0, 1.85, -(BuildRules.FACTORY_HALF_EXTENTS.z + BuildRules.FACTORY_EXIT_LANE_LENGTH * 0.5))
+	q.transform = Transform3D(rot, pos + exit_offset)
+	if not space.intersect_shape(q, 1).is_empty():
+		return "Factory exit would be blocked by an obstacle — rotate (R) or move it."
+	return ""
+
+
+func _check_factory_exit_clear(factory: BuildRules.Building, buyer: ServerPlayer) -> String:
+	for v: ServerVehicle in vehicles:
+		if BuildRules.is_point_in_factory_vehicle_bay(v.body.global_position, factory.pos, factory.yaw):
+			return "Factory exit is blocked by another tank. Drive it clear of the exit lane first."
+	for peer_id: int in players:
+		var other: ServerPlayer = players[peer_id]
+		if not other.alive or other.is_commander or other.vehicle_id != 0:
+			continue
+		if BuildRules.is_point_in_factory_player_bay(other.body.global_position, factory.pos, factory.yaw):
+			if other.peer_id == buyer.peer_id:
+				return "Step clear of the tank spawn bay before buying."
+			return "Factory bay is blocked by %s — clear the exit lane first." % other.name
+	var space: PhysicsDirectSpaceState3D = _world.get_world_3d().direct_space_state
+	var rot := Basis(Vector3.UP, factory.yaw)
+	var box := BoxShape3D.new()
+	box.size = Vector3(4.0, 2.0, 12.0)
+	var q := PhysicsShapeQueryParameters3D.new()
+	q.shape = box
+	q.collision_mask = BodyFactory.LAYER_WORLD
+	if _building_bodies.has(factory.id):
+		q.exclude = [_building_bodies[factory.id].get_rid()]
+	q.transform = Transform3D(rot, factory.pos + rot * Vector3(0.0, 1.4, -3.5))
+	if not space.intersect_shape(q, 1).is_empty():
+		return "Factory exit is blocked by an obstacle."
+	return ""
 
 
 func _check_waypoints_reached() -> void:
@@ -517,11 +892,23 @@ func _write_test_output(ok: bool) -> void:
 	var sends: Dictionary = {}
 	for peer_id: int in waypoint_sends:
 		sends[str(peer_id)] = Array(waypoint_sends[peer_id])
+	var econ_sends: Dictionary = {}
+	for peer_id: int in economy_sends:
+		econ_sends[str(peer_id)] = Array(economy_sends[peer_id])
+	var b_out: Array = []
+	for b: BuildRules.Building in buildings:
+		b_out.append({"id": b.id, "kind": b.kind, "team": b.team, "built": b.built, "progress": snappedf(b.progress, 0.01)})
 	var out: Dictionary = {
 		"role": "server",
 		"passed": ok,
 		"build_id": BuildInfo.build_id(),
 		"waypoint_sends_by_peer": sends,
+		"economy_sends_by_peer": econ_sends,
+		"team_resources": Array(team_resources),
+		"refinery_payout_count": Array(refinery_payout_count),
+		"tank_purchases": Array(tank_purchases),
+		"vehicle_count": vehicles.size(),
+		"buildings": b_out,
 		"events": Array(events.tail()),
 	}
 	var f := FileAccess.open(_args.test_out, FileAccess.WRITE)
@@ -557,16 +944,18 @@ static func _safe_file_id(raw: String) -> String:
 
 # ================================ helpers ===================================
 
-func _spawn_vehicle(id: int, team: int, spawn: Transform3D) -> void:
+func _spawn_vehicle(team: int, spawn: Transform3D) -> ServerVehicle:
 	var v := ServerVehicle.new()
-	v.id = id
+	v.id = _next_vehicle_id
+	_next_vehicle_id += 1
 	v.team = team
 	v.spawn = spawn
 	v.body = BodyFactory.make_tank_body()
-	v.body.name = "Vehicle_%d" % id
+	v.body.name = "Vehicle_%d" % v.id
 	_world.add_child(v.body)
 	vehicles.append(v)
 	_reset_vehicle(v)
+	return v
 
 
 func _reset_vehicle(v: ServerVehicle) -> void:
@@ -606,6 +995,36 @@ func _send_waypoint_to(peer_id: int, team: int) -> void:
 	var counts: PackedInt32Array = waypoint_sends.get(peer_id, PackedInt32Array([0, 0]))
 	counts[team] += 1
 	waypoint_sends[peer_id] = counts
+
+
+func _send_economy_to(peer_id: int, team: int) -> void:
+	var income: int = BuildRules.team_income_per_interval(team, buildings)
+	_net.send_economy(peer_id, team, team_resources[team], income, BuildRules.payout_interval_sec())
+	var counts: PackedInt32Array = economy_sends.get(peer_id, PackedInt32Array([0, 0]))
+	counts[team] += 1
+	economy_sends[peer_id] = counts
+
+
+func _broadcast_economy(team: int) -> void:
+	for peer_id: int in _peers_of_team(team):
+		_send_economy_to(peer_id, team)
+
+
+func _encode_buildings() -> Array:
+	var entries: Array = []
+	for b: BuildRules.Building in buildings:
+		entries.append([b.id, b.kind, b.team, b.pos, b.yaw, b.progress, b.built, b.node_index])
+	return entries
+
+
+func _send_buildings_to(peer_id: int) -> void:
+	_net.send_buildings(peer_id, _encode_buildings())
+
+
+func _broadcast_buildings() -> void:
+	var entries: Array = _encode_buildings()
+	for peer_id: int in players:
+		_net.send_buildings(peer_id, entries)
 
 
 func _broadcast_roster() -> void:
@@ -661,6 +1080,21 @@ func _vehicle_by_id(id: int) -> ServerVehicle:
 	return null
 
 
+func _building_by_id(id: int) -> BuildRules.Building:
+	for b: BuildRules.Building in buildings:
+		if b.id == id:
+			return b
+	return null
+
+
+func _team_vehicle_count(team: int) -> int:
+	var count: int = 0
+	for v: ServerVehicle in vehicles:
+		if v.team == team:
+			count += 1
+	return count
+
+
 ## Drops `pos` onto the first surface below a point slightly above it (so a spot inside the
 ## factory snaps to its floor, not its roof).
 func _ground_point(pos: Vector3, search_up: float = 2.0) -> Vector3:
@@ -670,6 +1104,16 @@ func _ground_point(pos: Vector3, search_up: float = 2.0) -> Vector3:
 	if hit.is_empty():
 		return pos
 	return hit["position"]
+
+
+## Same raycast, returning NAN on a void miss so placement validation rejects off-ground spots.
+func _ground_height_or_nan(pos: Vector3, search_up: float = 20.0) -> float:
+	_ray.from = Vector3(pos.x, pos.y + search_up, pos.z)
+	_ray.to = Vector3(pos.x, pos.y - 40.0, pos.z)
+	var hit: Dictionary = _world.get_world_3d().direct_space_state.intersect_ray(_ray)
+	if hit.is_empty():
+		return NAN
+	return (hit["position"] as Vector3).y
 
 
 static func _flat_distance(a: Vector3, b: Vector3) -> float:

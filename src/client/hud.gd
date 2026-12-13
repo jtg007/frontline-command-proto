@@ -5,12 +5,15 @@ extends Control
 signal resume_pressed()
 signal disconnect_pressed()
 signal quit_pressed()
+signal commander_tool_selected(tool: int)
+signal sensitivity_changed(value: float)
 
 const TOAST_SECONDS: float = 5.0
 const WARN_COLOR: Color = Color(1.0, 0.62, 0.25)
 
 var _crosshair: Label
 var _status: Label
+var _economy: Label
 var _hint: Label
 var _help: Label
 var _perf: Label
@@ -18,6 +21,13 @@ var _watermark: Label
 var _toasts: VBoxContainer
 var _center: Label
 var _menu: PanelContainer
+var _sens_label: Label
+var _sens_slider: HSlider
+var _cmd_bar: HBoxContainer
+var _cmd_buttons: Array[Button] = []
+var _cmd_bar_visible: bool = false
+var _cmd_bar_tool: int = -1
+var _cmd_bar_resources: int = -1
 var _indicator: WaypointIndicator
 
 
@@ -72,6 +82,9 @@ func _ready() -> void:
 
 	_status = _label("", 20, Control.PRESET_TOP_LEFT)
 	_status.position = Vector2(16, 12)
+	_economy = _label("", 22, Control.PRESET_TOP_LEFT)
+	_economy.position = Vector2(16, 70)
+	_economy.modulate = Color(0.55, 1.0, 0.72)
 	_hint = _label("", 22, Control.PRESET_CENTER_BOTTOM)
 	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hint.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -100,6 +113,7 @@ func _ready() -> void:
 	_toasts.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
 	_toasts.offset_top = 64.0
 
+	_build_commander_bar()
 	_build_menu()
 
 
@@ -108,8 +122,39 @@ func set_status(text: String, color: Color) -> void:
 	_status.modulate = color
 
 
-func set_hint(text: String) -> void:
+func set_economy(text: String) -> void:
+	_economy.text = text
+
+
+func set_hint(text: String, color: Color = Color.WHITE) -> void:
 	_hint.text = text
+	_hint.modulate = color
+
+
+func set_commander_bar(show_bar: bool, active_tool: int, resources: int) -> void:
+	if show_bar == _cmd_bar_visible and (not show_bar or (active_tool == _cmd_bar_tool and resources == _cmd_bar_resources)):
+		return
+	_cmd_bar_visible = show_bar
+	_cmd_bar.visible = show_bar
+	if not show_bar:
+		return
+	_cmd_bar_tool = active_tool
+	_cmd_bar_resources = resources
+	var labels: Array[String] = [
+		"[1] Waypoint",
+		"[2] Refinery (%d)" % BuildRules.REFINERY_COST,
+		"[3] Factory (%d)" % BuildRules.FACTORY_COST,
+	]
+	var costs: Array[int] = [0, BuildRules.REFINERY_COST, BuildRules.FACTORY_COST]
+	for i: int in range(_cmd_buttons.size()):
+		var b: Button = _cmd_buttons[i]
+		b.text = ("> " + labels[i] + " <") if i == active_tool else labels[i]
+		if i == active_tool:
+			b.modulate = VisualFactory.ORDER_COLOR
+		elif costs[i] > resources:
+			b.modulate = Color(0.65, 0.65, 0.65)
+		else:
+			b.modulate = Color.WHITE
 
 
 func set_help(text: String) -> void:
@@ -162,6 +207,31 @@ func set_menu_open(open: bool) -> void:
 	_menu.visible = open
 
 
+func set_mouse_sensitivity(value: float) -> void:
+	var clamped: float = ClientInput.clamp_sensitivity(value)
+	var scale_val: float = clamped / ClientInput.MOUSE_SENSITIVITY
+	_sens_slider.set_value_no_signal(scale_val)
+	_sens_label.text = "Mouse sensitivity: %.2fx" % scale_val
+
+
+func _build_commander_bar() -> void:
+	_cmd_bar = HBoxContainer.new()
+	_cmd_bar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	_cmd_bar.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_cmd_bar.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	_cmd_bar.position.y -= 64
+	_cmd_bar.add_theme_constant_override("separation", 12)
+	_cmd_bar.visible = false
+	add_child(_cmd_bar)
+	for i: int in range(3):
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(170, 38)
+		b.pressed.connect(commander_tool_selected.emit.bind(i))
+		_cmd_bar.add_child(b)
+		_cmd_buttons.append(b)
+
+
 func _build_menu() -> void:
 	_menu = PanelContainer.new()
 	_menu.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
@@ -177,6 +247,20 @@ func _build_menu() -> void:
 	title.text = "Paused (game keeps running)"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(title)
+	_sens_label = Label.new()
+	_sens_label.text = "Mouse sensitivity: 1.00x"
+	box.add_child(_sens_label)
+	_sens_slider = HSlider.new()
+	_sens_slider.min_value = ClientInput.MIN_MOUSE_SENSITIVITY / ClientInput.MOUSE_SENSITIVITY
+	_sens_slider.max_value = ClientInput.MAX_MOUSE_SENSITIVITY / ClientInput.MOUSE_SENSITIVITY
+	_sens_slider.step = 0.05
+	_sens_slider.value = 1.0
+	_sens_slider.value_changed.connect(func(scale_val: float) -> void:
+		var raw: float = ClientInput.clamp_sensitivity(scale_val * ClientInput.MOUSE_SENSITIVITY)
+		_sens_label.text = "Mouse sensitivity: %.2fx" % (raw / ClientInput.MOUSE_SENSITIVITY)
+		sensitivity_changed.emit(raw)
+	)
+	box.add_child(_sens_slider)
 	var buttons: Array[Array] = [["Resume", resume_pressed], ["Disconnect", disconnect_pressed], ["Quit game", quit_pressed]]
 	for entry: Array in buttons:
 		var b := Button.new()

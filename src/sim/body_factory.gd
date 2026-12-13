@@ -59,3 +59,37 @@ static func make_tank_body() -> CharacterBody3D:
 	hull_cs.position = Vector3(0.0, TANK_HULL_CLEARANCE + TANK_HULL_SIZE.y * 0.5, 0.0)
 	body.add_child(hull_cs)
 	return body
+
+
+## Static collider for a completed Refinery (disabled until built).
+static func make_refinery_body(enabled: bool = false) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = LAYER_WORLD if enabled else 0
+	body.collision_mask = 0
+	_add_box_shape(body, Vector3(5.6, 4.0, 5.6), Vector3(0.0, 2.0, 0.0))
+	return body
+
+
+## Static collider for a completed Vehicle Factory hangar (walls + roof; interior bay stays open).
+static func make_factory_body(enabled: bool = false) -> StaticBody3D:
+	var body := StaticBody3D.new()
+	body.collision_layer = LAYER_WORLD if enabled else 0
+	body.collision_mask = 0
+	_add_box_shape(body, Vector3(0.5, 6.0, 14.0), Vector3(-4.75, 3.0, 0.0))
+	_add_box_shape(body, Vector3(0.5, 6.0, 14.0), Vector3(4.75, 3.0, 0.0))
+	_add_box_shape(body, Vector3(10.0, 6.0, 0.5), Vector3(0.0, 3.0, 7.25))
+	_add_box_shape(body, Vector3(10.0, 0.5, 14.5), Vector3(0.0, 6.25, 0.0))
+	return body
+
+
+static func set_building_collision(body: StaticBody3D, enabled: bool) -> void:
+	body.collision_layer = LAYER_WORLD if enabled else 0
+
+
+static func _add_box_shape(body: StaticBody3D, size: Vector3, pos: Vector3) -> void:
+	var shape := BoxShape3D.new()
+	shape.size = size
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	cs.position = pos
+	body.add_child(cs)

@@ -12,6 +12,10 @@ var _player_nodes: Dictionary[int, Node3D] = {}
 var _player_tags: Dictionary[int, Label3D] = {}
 var _vehicle_nodes: Dictionary[int, Node3D] = {}
 var _vehicle_tags: Dictionary[int, Label3D] = {}
+var _building_nodes: Dictionary[int, Node3D] = {}
+var _building_tags: Dictionary[int, Label3D] = {}
+var _ghost_refinery: Node3D
+var _ghost_factory: Node3D
 var _waypoint: Node3D
 var _waypoint_label: Label3D
 
@@ -24,6 +28,12 @@ func _ready() -> void:
 	_waypoint_label.modulate = VisualFactory.ORDER_COLOR
 	_waypoint_label.position = Vector3(0.0, 6.0, 0.0)
 	_waypoint.add_child(_waypoint_label)
+	_ghost_refinery = VisualFactory.make_placement_ghost(BuildRules.Kind.REFINERY)
+	_ghost_refinery.visible = false
+	add_child(_ghost_refinery)
+	_ghost_factory = VisualFactory.make_placement_ghost(BuildRules.Kind.FACTORY)
+	_ghost_factory.visible = false
+	add_child(_ghost_factory)
 
 
 func apply(frame: SnapshotBuffer.Frame, my_id: int, my_team: int, names: Dictionary[int, String]) -> void:
@@ -77,6 +87,63 @@ func apply(frame: SnapshotBuffer.Frame, my_id: int, my_team: int, names: Diction
 			_vehicle_tags.erase(id)
 
 
+func sync_buildings(buildings: Dictionary[int, BuildRules.Building], my_team: int) -> void:
+	for id: int in buildings:
+		var b: BuildRules.Building = buildings[id]
+		var needs_rebuild: bool = not _building_nodes.has(id) \
+			or _building_nodes[id].get_meta("built", false) != b.built \
+			or _building_nodes[id].get_meta("team", -1) != b.team
+		if needs_rebuild:
+			_remove_building(id)
+			var node: Node3D = VisualFactory.make_refinery(b.team, b.built) if b.kind == BuildRules.Kind.REFINERY else VisualFactory.make_factory(b.team, b.built)
+			node.set_meta("built", b.built)
+			node.set_meta("team", b.team)
+			add_child(node)
+			_building_nodes[id] = node
+			var tag: Label3D = VisualFactory.make_tag(32, false)
+			tag.position = Vector3(0.0, 5.2 if b.kind == BuildRules.Kind.REFINERY else 8.2, 0.0)
+			node.add_child(tag)
+			_building_tags[id] = tag
+		var n: Node3D = _building_nodes[id]
+		n.transform = Transform3D(Basis(Vector3.UP, b.yaw), b.pos)
+		var bt: Label3D = _building_tags[id]
+		if not b.built:
+			var y_scale: float = lerpf(0.25, 1.0, b.progress)
+			n.scale = Vector3(1.0, y_scale, 1.0)
+			# Counter-scale the 3D label so blueprint text is never vertically squashed.
+			bt.scale = Vector3(1.0, 1.0 / y_scale, 1.0)
+		else:
+			n.scale = Vector3.ONE
+			bt.scale = Vector3.ONE
+		var pct: int = roundi(b.progress * 100.0)
+		var label_name: String = BuildRules.name_of(b.kind).to_upper()
+		if b.team == my_team:
+			bt.modulate = Color.WHITE if b.built else VisualFactory.ORDER_COLOR
+			if not b.built:
+				bt.text = "%s · BLUEPRINT %d%%\nHold LMB / F to build" % [label_name, pct]
+			elif b.kind == BuildRules.Kind.REFINERY:
+				bt.text = "REFINERY · ACTIVE\n+%d res / %d s" % [BuildRules.REFINERY_PAYOUT, roundi(BuildRules.payout_interval_sec())]
+			else:
+				bt.text = "VEHICLE FACTORY\nPress B to buy Tank (%d res)" % BuildRules.TANK_COST
+		else:
+			bt.modulate = Teams.color_of(b.team).lightened(0.2)
+			bt.text = "ENEMY %s%s" % [label_name, "" if b.built else " (%d%%)" % pct]
+	for id: int in _building_nodes.keys():
+		if not buildings.has(id):
+			_remove_building(id)
+
+
+func set_placement_ghost(kind: int, pos: Vector3, yaw: float, valid: bool) -> void:
+	_ghost_refinery.visible = kind == BuildRules.Kind.REFINERY
+	_ghost_factory.visible = kind == BuildRules.Kind.FACTORY
+	if kind == BuildRules.Kind.REFINERY:
+		_ghost_refinery.transform = Transform3D(Basis(), pos)
+		VisualFactory.set_ghost_valid(_ghost_refinery, valid)
+	elif kind == BuildRules.Kind.FACTORY:
+		_ghost_factory.transform = Transform3D(Basis(Vector3.UP, yaw), pos)
+		VisualFactory.set_ghost_valid(_ghost_factory, valid)
+
+
 func set_waypoint(active: bool, pos: Vector3) -> void:
 	_waypoint.visible = active
 	_waypoint.position = pos
@@ -91,11 +158,14 @@ func clear() -> void:
 		_remove_player(id)
 	for id: int in _vehicle_nodes.keys():
 		_vehicle_nodes[id].queue_free()
+	for id: int in _building_nodes.keys():
+		_remove_building(id)
 	_vehicle_nodes.clear()
 	_vehicle_tags.clear()
 	players.clear()
 	vehicles.clear()
 	set_waypoint(false, Vector3.ZERO)
+	set_placement_ghost(0, Vector3.ZERO, 0.0, false)
 
 
 func _remove_player(id: int) -> void:
@@ -103,3 +173,10 @@ func _remove_player(id: int) -> void:
 		_player_nodes[id].queue_free()
 		_player_nodes.erase(id)
 		_player_tags.erase(id)
+
+
+func _remove_building(id: int) -> void:
+	if _building_nodes.has(id):
+		_building_nodes[id].queue_free()
+		_building_nodes.erase(id)
+		_building_tags.erase(id)

@@ -2,8 +2,8 @@ extends SceneTree
 ## Generates maps/greybox_01/greybox_01.tscn (a normal, editor-editable Godot scene).
 ## Run:  godot --headless --path . -s tools/build_greybox_map.gd
 ## Layout (1 unit = 1 m): Blue base south (+Z), Red base north (-Z), mirrored 180°.
-## Centre: 3 m mesa with 12° ramps on all sides. Factories open toward the centre with
-## painted exit lanes; one tank parked in each lane.
+## Centre: 3 m mesa with 12° ramps on all sides. Open base build areas for Commander-placed
+## Vehicle Factories; 2 home Resource Nodes + 2 contested flank Resource Nodes.
 
 const OUT_PATH: String = "res://maps/greybox_01/greybox_01.tscn"
 const GRID_SHADER: String = "res://shaders/greybox_grid.gdshader"
@@ -68,11 +68,17 @@ func _init() -> void:
 			_box(geo, "%s%d" % [kind, n], size, flip * Transform3D(Basis(Vector3.UP, yaw), pos), mat)
 			n += 1
 
-	# Resource nodes (visual only until Step D).
-	for i: int in range(2):
-		var p := Vector3(-40.0 if i == 0 else 40.0, 0.0, 0.0)
+	# Resource nodes (2 home nodes near bases + 2 contested flank nodes).
+	var node_positions: Array[Vector3] = [
+		Vector3(-36.0, 0.0, 72.0),
+		Vector3(36.0, 0.0, -72.0),
+		Vector3(-40.0, 0.0, 0.0),
+		Vector3(40.0, 0.0, 0.0),
+	]
+	for i: int in range(node_positions.size()):
+		var p: Vector3 = node_positions[i]
 		_box(marks, "ResourceNodePad%d" % i, Vector3(6.0, 0.06, 6.0), Transform3D(Basis(), p + Vector3(0.0, 0.03, 0.0)), "resource", false)
-		_label(marks, "ResourceNodeLabel%d" % i, "RESOURCE NODE", p + Vector3(0.0, 2.5, 0.0), 64)
+		_label(marks, "ResourceNodeLabel%d" % i, "RESOURCE NODE", p + Vector3(0.0, 2.5, 0.0), 56)
 		_marker(markers, "ResourceNode_%d" % i, Transform3D(Basis(), p))
 
 	_marker(markers, "TestWaypoint", Transform3D(Basis(), Vector3(0.0, 3.0, 0.0)))
@@ -98,22 +104,11 @@ func _base(geo: Node3D, marks: Node3D, markers: Node3D, team: int, flip: Transfo
 	_label(marks, "CommandVehicleLabel_%s" % t, "COMMAND VEHICLE\npress C here to command", (flip * Transform3D(Basis(), cv + Vector3(0.0, 6.0, 0.0))).origin, 48)
 	_marker(markers, "CommandPost_%s" % t, flip * Transform3D(Basis(), cv))
 
-	# Vehicle Factory hangar, open toward the map centre (-Z for Blue).
+	# Open base build apron for Commander-placed Vehicle Factory (no pre-built walls).
 	var f := Vector3(14.0, 0.0, 72.0)
-	_box(geo, "FactoryWallL_%s" % t, Vector3(0.5, 6.0, 14.0), flip * Transform3D(Basis(), f + Vector3(-4.75, 3.0, 0.0)), "concrete")
-	_box(geo, "FactoryWallR_%s" % t, Vector3(0.5, 6.0, 14.0), flip * Transform3D(Basis(), f + Vector3(4.75, 3.0, 0.0)), "concrete")
-	_box(geo, "FactoryWallBack_%s" % t, Vector3(10.0, 6.0, 0.5), flip * Transform3D(Basis(), f + Vector3(0.0, 3.0, 7.25)), "concrete")
-	_box(geo, "FactoryRoof_%s" % t, Vector3(10.0, 0.5, 14.5), flip * Transform3D(Basis(), f + Vector3(0.0, 6.25, 0.0)), team_mat)
-	_label(marks, "FactoryLabel_%s" % t, "VEHICLE FACTORY", (flip * Transform3D(Basis(), f + Vector3(0.0, 8.0, -7.0))).origin, 64)
-	# Painted exit lane: two yellow edge stripes + chevrons pointing out of the factory.
-	for side: int in [-1, 1]:
-		_box(marks, "ExitStripe%d_%s" % [side + 1, t], Vector3(0.4, 0.04, 20.0), flip * Transform3D(Basis(), f + Vector3(3.0 * side, 0.02, -15.0)), "lane", false)
-	for i: int in range(4):
-		var z: float = -9.0 - i * 4.0
-		for side: int in [-1, 1]:
-			var chevron := Basis(Vector3.UP, side * deg_to_rad(40.0))
-			_box(marks, "Chevron%d%d_%s" % [i, side + 1, t], Vector3(0.35, 0.04, 2.0), flip * Transform3D(chevron, f + Vector3(0.65 * side, 0.025, z)), "lane", false)
-	_label(marks, "ExitLaneLabel_%s" % t, "EXIT LANE — keep clear", (flip * Transform3D(Basis(), f + Vector3(0.0, 0.6, -22.0))).origin, 40)
+	_box(marks, "BuildPad_%s" % t, Vector3(14.0, 0.04, 18.0), flip * Transform3D(Basis(), f + Vector3(0.0, 0.02, 0.0)), "build_pad", false)
+	_label(marks, "BuildPadLabel_%s" % t, "BUILD AREA\nCommander: [3] Vehicle Factory", (flip * Transform3D(Basis(), f + Vector3(0.0, 2.4, 0.0))).origin, 40)
+	_marker(markers, "FactorySite_%s" % t, flip * Transform3D(Basis(), f))
 	_marker(markers, "VehicleSpawn_%s" % t, flip * Transform3D(Basis(), f + Vector3(0.0, 0.0, -1.0)))
 
 	# Spawn pad.
@@ -148,6 +143,7 @@ func _make_materials() -> void:
 	_mats["rock"] = _std(Color(0.48, 0.45, 0.4), 1.0)
 	_mats["crate"] = _std(Color(0.55, 0.42, 0.26), 0.85)
 	_mats["lane"] = _std(Color(0.95, 0.78, 0.1), 0.7)
+	_mats["build_pad"] = _std(Color(0.42, 0.44, 0.46), 0.95)
 	_mats["resource"] = _std(Color(0.15, 0.75, 0.55), 0.5)
 	_mats["team0"] = _std(Teams.color_of(0).darkened(0.25), 0.6)
 	_mats["team1"] = _std(Teams.color_of(1).darkened(0.25), 0.6)

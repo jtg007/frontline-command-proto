@@ -3,7 +3,7 @@ extends RefCounted
 ## Shared network constants. Bump PROTOCOL_VERSION whenever an RPC signature,
 ## the snapshot layout or an Action id changes — mismatched clients are rejected at join.
 
-const PROTOCOL_VERSION: int = 1
+const PROTOCOL_VERSION: int = 2
 const DEFAULT_PORT: int = 27515
 const MAX_CLIENTS: int = 32
 ## ENet user channels: 0 = reliable commands, 1 = input (unreliable sequenced),
@@ -17,19 +17,23 @@ const HELLO_TIMEOUT_SEC: float = 10.0
 const CONNECT_TIMEOUT_SEC: float = 8.0
 
 const BUTTON_JUMP: int = 1
+const BUTTON_BUILD: int = 2
 
 ## Discrete player intents. Each carries a client-chosen, strictly increasing request_id.
 enum Action {
 	USE_VEHICLE = 1,     ## enter the nearest own-team vehicle, or exit the current one
 	TOGGLE_COMMAND = 2,  ## take / leave the Commander seat at the team's Command Vehicle
-	PLACE_WAYPOINT = 3,  ## Commander only: arg = world position
+	PLACE_WAYPOINT = 3,  ## Commander only: pos = world position
 	RESPAWN = 4,         ## give up and respawn at the team spawn
 	SWITCH_TEAM = 5,     ## move to the other team
+	PLACE_REFINERY = 6,  ## Commander only: pos = world position (snaps to Resource Node)
+	PLACE_FACTORY = 7,   ## Commander only: pos = world position, yaw = facing radians
+	BUY_VEHICLE = 8,     ## Infantry at completed Factory: target_id = factory id (0 = nearest)
 }
 
 
 static func is_valid_action(action: int) -> bool:
-	return action >= Action.USE_VEHICLE and action <= Action.SWITCH_TEAM
+	return action >= Action.USE_VEHICLE and action <= Action.BUY_VEHICLE
 
 
 ## "host:port", "host" or "udp://host:port" -> host
