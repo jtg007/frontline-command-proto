@@ -93,7 +93,7 @@ func _commander() -> void:
 				game.request_action(NetProtocol.Action.TOGGLE_COMMAND)
 				_go("wait_command")
 		"wait_command":
-			if game.mode == ClientGame.Mode.COMMANDER:
+			if game.mode == ActionOwner.Mode.COMMANDER_RTS:
 				_check("B_took_command", true)
 				# Step E gate: placing a Factory without enough funds must be refused and leave balance unchanged.
 				var site: Transform3D = game.map.factory_sites[game.my_team]
@@ -297,7 +297,7 @@ func _engineer() -> void:
 				game.request_action(NetProtocol.Action.USE_VEHICLE)
 				_go("wait_seat")
 		"wait_seat":
-			if game.mode == ClientGame.Mode.DRIVER:
+			if game.mode == ActionOwner.Mode.VEHICLE_DRIVER:
 				_check("C_entered_bought_tank", true)
 				_go("drive")
 			elif _elapsed() > 3.0:
@@ -327,7 +327,7 @@ func _engineer() -> void:
 			if _elapsed() > 45.0:
 				_fail("drive took too long (%.0f m left)" % dist)
 		"wait_exit":
-			if game.mode == ClientGame.Mode.INFANTRY:
+			if game.mode == ActionOwner.Mode.INFANTRY_WEAPON:
 				_check("C_exited_vehicle", true)
 				_go("wait_done")
 			elif _elapsed() > 3.0:

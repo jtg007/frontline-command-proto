@@ -244,6 +244,31 @@ class TestCheckArchitecture(unittest.TestCase, SyntheticRepoMixin):
             self.assertFalse(report["ok"])
             self.assertEqual(report["metrics"]["owner_conflicts"], 1)
 
+    def test_action_owner_blocks_direct_role_mutation_and_role_guard_chains(self) -> None:
+        tmp, root, ratchet = self.make_repo(
+            {
+                "src/rules/action_owner.gd": (
+                    "class_name ActionOwner\nextends RefCounted\n"
+                    "enum Mode { DEAD, INFANTRY_WEAPON, VEHICLE_DRIVER, COMMANDER_RTS }\n"
+                ),
+                "src/server/server_commands.gd": (
+                    "class_name ServerCommands\nextends RefCounted\n"
+                    "static func bad(p: Object) -> void:\n"
+                    "\tif not p.alive or p.is_commander or p.vehicle_id != 0:\n"
+                    "\t\treturn\n"
+                    "\tp.is_commander = true\n"
+                    "\tp.vehicle_id = 0\n"
+                ),
+            }
+        )
+        with tmp:
+            report = arch.audit_repository(root, ratchet)
+            self.assertFalse(report["ok"])
+            self.assertTrue(report["action_owner_present"])
+            # 2 direct role-flag writes + 1 role-guard chain = 3 owner conflicts
+            self.assertEqual(report["metrics"]["owner_conflicts"], 3)
+            self.assertEqual(report["metrics"]["ratchet_breaches"], 1)
+
     def test_deps_tracks_preload_load_extends_and_transitive_callers(self) -> None:
         tmp, root, _ratchet = self.make_repo(
             {
@@ -331,10 +356,12 @@ class TestCheckArchitecture(unittest.TestCase, SyntheticRepoMixin):
             REPO_ROOT, REPO_ROOT / "tools" / "architecture_ratchet.json"
         )
         self.assertTrue(report["ok"], report)
+        self.assertTrue(report["action_owner_present"])
         self.assertEqual(report["metrics"]["arch_violations"], 0)
         self.assertEqual(report["metrics"]["owner_conflicts"], 0)
         self.assertEqual(report["metrics"]["cmd_clobbers"], 0)
         self.assertEqual(report["metrics"]["ratchet_breaches"], 0)
+        self.assertEqual(report["legacy"]["legacy_role_chains"], 0)
         self.assertEqual(report["ratchet_tightenings"], [])
 
 

@@ -84,7 +84,7 @@ func _commander() -> void:
 				_request(NetProtocol.Action.TOGGLE_COMMAND)
 				_go("wait_command")
 		"wait_command":
-			if game.mode == ClientGame.Mode.COMMANDER:
+			if game.mode == ActionOwner.Mode.COMMANDER_RTS:
 				_check("B_took_command", true)
 				_invalid_request = game.request_action(NetProtocol.Action.PLACE_WAYPOINT, Vector3(500.0, 0.0, 500.0))
 				_go("invalid_waypoint")
@@ -184,7 +184,7 @@ func _driver() -> void:
 				_request(NetProtocol.Action.USE_VEHICLE)
 				_go("wait_seat")
 		"wait_seat":
-			if game.mode == ClientGame.Mode.DRIVER:
+			if game.mode == ActionOwner.Mode.VEHICLE_DRIVER:
 				_check("C_entered_driver_seat", true)
 				_go("drive")
 			elif _elapsed() > 3.0:
@@ -217,7 +217,7 @@ func _driver() -> void:
 			if _elapsed() > 45.0:
 				_fail("drive took too long (%.0f m left)" % dist)
 		"wait_exit":
-			if game.mode == ClientGame.Mode.INFANTRY:
+			if game.mode == ActionOwner.Mode.INFANTRY_WEAPON:
 				_check("C_exited_vehicle", true)
 				_finish()
 			elif _elapsed() > 3.0:

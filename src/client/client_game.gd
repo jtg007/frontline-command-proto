@@ -16,7 +16,6 @@ signal buildings_changed()
 signal bug_report_written(path: String)
 
 enum State { MENU, CONNECTING, IN_GAME }
-enum Mode { INFANTRY, DRIVER, COMMANDER, DEAD }
 enum CmdTool { WAYPOINT = 0, REFINERY = 1, FACTORY = 2 }
 
 const CMD_MIN_HEIGHT: float = 25.0
@@ -36,7 +35,7 @@ var buffer: SnapshotBuffer = SnapshotBuffer.new()
 var view: WorldView
 
 var state: State = State.MENU
-var mode: Mode = Mode.INFANTRY
+var mode: ActionOwner.Mode = ActionOwner.Mode.INFANTRY_WEAPON
 var my_id: int = 0
 var my_team: int = Teams.NONE
 var server_build: String = ""
@@ -216,7 +215,7 @@ func disconnect_from_server(reason: String) -> void:
 	_cmd_tool = CmdTool.WAYPOINT
 	_pending_actions.clear()
 	_last_snapshot_tick = -1
-	_set_mode(Mode.INFANTRY)
+	_set_mode(ActionOwner.Mode.INFANTRY_WEAPON)
 	_hud.visible = false
 	_hud.set_menu_open(false)
 	_hud.set_commander_bar(false, CmdTool.WAYPOINT, 0)
@@ -263,7 +262,7 @@ func _on_welcomed(id: int, team: int, build: String, map_id: String, server_tick
 	if build != BuildInfo.build_id():
 		_hud.toast("Server build %s differs from yours (%s)." % [build, BuildInfo.build_id()], Hud.WARN_COLOR)
 	_hud.toast("Joined %s team. F8 saves a bug report." % Teams.name_of(team), Teams.color_of(team).lightened(0.3))
-	_set_mode(Mode.INFANTRY)
+	_set_mode(ActionOwner.Mode.INFANTRY_WEAPON)
 	joined.emit()
 
 
@@ -323,7 +322,7 @@ func _on_waypoint(team: int, active: bool, pos: Vector3, placed_by: String, seri
 	waypoint_serial = serial
 	view.set_waypoint(active, pos)
 	events.add("ORDER", "waypoint #%d %s at (%.1f, %.1f, %.1f) by %s" % [serial, "active" if active else "inactive", pos.x, pos.y, pos.z, placed_by], team)
-	if is_new and mode != Mode.COMMANDER:
+	if is_new and not ActionOwner.is_commander(mode):
 		_hud.toast("New order from %s: move to the waypoint." % placed_by, VisualFactory.ORDER_COLOR)
 	waypoint_changed.emit()
 
@@ -499,11 +498,11 @@ func _physics_process(_delta: float) -> void:
 	if bot_controlled:
 		move = bot_move
 		buttons = bot_buttons
-	elif not _hud.is_menu_open() and mode != Mode.COMMANDER:
+	elif not _hud.is_menu_open() and not ActionOwner.is_commander(mode):
 		move = Vector2(Input.get_axis("move_left", "move_right"), Input.get_axis("move_back", "move_forward"))
 		if Input.is_action_pressed("jump"):
 			buttons |= NetProtocol.BUTTON_JUMP
-		if mode == Mode.INFANTRY and (Input.is_action_pressed("build") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
+		if ActionOwner.can_construct_blueprint(mode) and (Input.is_action_pressed("build") or Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)):
 			buttons |= NetProtocol.BUTTON_BUILD
 	_input_seq += 1
 	net.send_input(_input_seq, move, look_yaw, look_pitch, buttons)
@@ -513,44 +512,38 @@ func _update_mode() -> void:
 	var me: SnapshotCodec.PlayerSnap = my_snap()
 	if me == null:
 		return
-	var m: Mode = Mode.INFANTRY
-	if not me.is_alive():
-		m = Mode.DEAD
-	elif me.is_commander():
-		m = Mode.COMMANDER
-	elif me.in_vehicle():
-		m = Mode.DRIVER
+	var m: ActionOwner.Mode = ActionOwner.resolve_mode(me.is_alive(), me.is_commander(), me.in_vehicle())
 	if m != mode:
 		_set_mode(m)
 
 
-func _set_mode(m: Mode) -> void:
-	var old: Mode = mode
+func _set_mode(m: ActionOwner.Mode) -> void:
+	var old: ActionOwner.Mode = mode
 	mode = m
 	if state != State.IN_GAME:
 		return
-	events.add("MODE", "%s -> %s" % [Mode.find_key(old), Mode.find_key(m)])
-	view.hide_player_id = my_id if m == Mode.INFANTRY else 0
-	_hud.set_crosshair_visible(m == Mode.INFANTRY)
+	events.add("MODE", "%s -> %s" % [ActionOwner.mode_name(old), ActionOwner.mode_name(m)])
+	view.hide_player_id = my_id if ActionOwner.is_on_foot(m) else 0
+	_hud.set_crosshair_visible(ActionOwner.is_on_foot(m))
 	match m:
-		Mode.DRIVER:
+		ActionOwner.Mode.VEHICLE_DRIVER:
 			var v: SnapshotCodec.VehicleSnap = my_vehicle()
 			_orbit_yaw = v.yaw if v != null else look_yaw
 			_orbit_pitch = -0.25
 			_hud.toast("You are driving. W/S throttle · A/D steer · E to get out.", OK_COLOR)
-		Mode.COMMANDER:
+		ActionOwner.Mode.COMMANDER_RTS:
 			var me: SnapshotCodec.PlayerSnap = my_snap()
 			_cmd_focus = me.pos if me != null else map.command_posts[maxi(my_team, 0)]
 			_cmd_yaw = 0.0 if my_team != Teams.RED else PI
 			_build_yaw = _cmd_yaw
 			_cmd_tool = CmdTool.WAYPOINT
 			_hud.toast("Commander: [1] Waypoint · [2] Refinery (%d) · [3] Factory (%d)." % [BuildRules.cost_of(BuildRules.Kind.REFINERY), BuildRules.cost_of(BuildRules.Kind.FACTORY)], OK_COLOR)
-		Mode.INFANTRY:
+		ActionOwner.Mode.INFANTRY_WEAPON, ActionOwner.Mode.INFANTRY_TOOL:
 			_cmd_tool = CmdTool.WAYPOINT
 			view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
-			if old == Mode.DRIVER:
+			if old == ActionOwner.Mode.VEHICLE_DRIVER:
 				look_yaw = _orbit_yaw
-		Mode.DEAD:
+		ActionOwner.Mode.DEAD:
 			_cmd_tool = CmdTool.WAYPOINT
 			view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
 			_hud.toast("You died — respawning in %d s." % roundi(GameDefs.infantry().respawn_delay_sec), Hud.WARN_COLOR)
@@ -560,18 +553,18 @@ func _set_mode(m: Mode) -> void:
 func _apply_mouse_mode() -> void:
 	if bot_controlled or DisplayServer.get_name() == "headless":
 		return
-	var captured: bool = state == State.IN_GAME and not _hud.is_menu_open() and mode != Mode.COMMANDER
+	var captured: bool = state == State.IN_GAME and not _hud.is_menu_open() and not ActionOwner.is_commander(mode)
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if captured else Input.MOUSE_MODE_VISIBLE
 
 
 func _update_camera(delta: float) -> void:
 	var me: SnapshotCodec.PlayerSnap = my_snap()
 	match mode:
-		Mode.INFANTRY:
+		ActionOwner.Mode.INFANTRY_WEAPON, ActionOwner.Mode.INFANTRY_TOOL:
 			if me != null:
 				_camera.position = me.pos + Vector3.UP * GameDefs.infantry().eye_height
 			_camera.rotation = Vector3(look_pitch, look_yaw, 0.0)
-		Mode.DRIVER:
+		ActionOwner.Mode.VEHICLE_DRIVER:
 			var v: SnapshotCodec.VehicleSnap = my_vehicle()
 			if v == null:
 				return
@@ -586,7 +579,7 @@ func _update_camera(delta: float) -> void:
 				desired = hp + (target - hp).normalized() * 0.4
 			_camera.position = desired
 			_camera.look_at(target)
-		Mode.COMMANDER:
+		ActionOwner.Mode.COMMANDER_RTS:
 			if not bot_controlled and not _hud.is_menu_open():
 				var pan := Vector2(Input.get_axis("move_left", "move_right"), Input.get_axis("move_back", "move_forward"))
 				var b := Basis(Vector3.UP, _cmd_yaw)
@@ -598,13 +591,13 @@ func _update_camera(delta: float) -> void:
 			var back: Vector3 = Basis(Vector3.UP, _cmd_yaw) * Vector3(0.0, 0.0, _cmd_height * 0.55)
 			_camera.position = _cmd_focus + Vector3.UP * _cmd_height + back
 			_camera.look_at(_cmd_focus)
-		Mode.DEAD:
+		ActionOwner.Mode.DEAD:
 			_camera.position += Vector3.UP * delta * 1.5
 			_camera.rotation.x = lerpf(_camera.rotation.x, -0.9, delta)
 
 
 func _update_placement_ghost() -> void:
-	if mode != Mode.COMMANDER or _cmd_tool == CmdTool.WAYPOINT or bot_controlled or _hud.is_menu_open():
+	if not ActionOwner.is_commander(mode) or _cmd_tool == CmdTool.WAYPOINT or bot_controlled or _hud.is_menu_open():
 		view.set_placement_ghost(0, Vector3.ZERO, 0.0, false)
 		_ghost_valid = false
 		_ghost_reason = ""
@@ -672,17 +665,17 @@ func _check_ghost_factory_clearance(pos: Vector3, yaw: float) -> String:
 func _update_hud() -> void:
 	_hud.set_center("")
 	var me: SnapshotCodec.PlayerSnap = my_snap()
-	var role: String = ["Infantry", "Driver", "Commander", "Dead"][mode]
+	var role: String = ActionOwner.display_name(mode)
 	var cmd_id: int = commander_of_team[my_team] if Teams.is_valid(my_team) else 0
 	var cmd_name: String = roster_names.get(cmd_id, "") if cmd_id != 0 else ""
 	_hud.set_status("%s · %s · %s\nCommander: %s" % [Teams.name_of(my_team).to_upper(), role, roster_names.get(my_id, _player_name), cmd_name if cmd_name != "" else "none"], Teams.color_of(my_team).lightened(0.35))
 	_hud.set_economy("RESOURCES: %d   (+%d / %d s)" % [team_resources, team_income, roundi(income_interval_sec)])
-	_hud.set_commander_bar(mode == Mode.COMMANDER, _cmd_tool, team_resources)
+	_hud.set_commander_bar(ActionOwner.is_commander(mode), _cmd_tool, team_resources)
 
 	var hint: String = ""
 	var hint_color: Color = Color.WHITE
 	match mode:
-		Mode.INFANTRY:
+		ActionOwner.Mode.INFANTRY_WEAPON, ActionOwner.Mode.INFANTRY_TOOL:
 			_hud.set_help("WASD move · Space jump · Hold LMB/F build · B buy tank (at Factory) · E tank · C command · K respawn · F2 team · F8 bug")
 			var unbuilt: BuildRules.Building = nearest_own_building(0, true, false)
 			var built_fac: BuildRules.Building = nearest_own_building(BuildRules.Kind.FACTORY, false, true)
@@ -712,12 +705,12 @@ func _update_hud() -> void:
 					hint_color = OK_COLOR
 			elif me != null and Teams.is_valid(my_team) and _flat(me.pos, map.command_posts[my_team]) <= GameDefs.infantry().command_post_range:
 				hint = "[C] Take command" if cmd_id == 0 else "%s is your Commander" % cmd_name
-		Mode.DRIVER:
+		ActionOwner.Mode.VEHICLE_DRIVER:
 			_hud.set_help("W/S throttle · A/D steer · Mouse look around · E get out · F8 bug report · Esc menu")
 			var v: SnapshotCodec.VehicleSnap = my_vehicle()
 			if v != null:
 				hint = "%d km/h" % roundi(absf(v.speed) * 3.6)
-		Mode.COMMANDER:
+		ActionOwner.Mode.COMMANDER_RTS:
 			_hud.set_help("1 Waypoint · 2 Refinery (%d) · 3 Factory (%d) · R rotate · Right-click waypoint/cancel · WASD pan · Q/E rotate cam · Wheel zoom · C leave" % [BuildRules.cost_of(BuildRules.Kind.REFINERY), BuildRules.cost_of(BuildRules.Kind.FACTORY)])
 			match _cmd_tool:
 				CmdTool.WAYPOINT:
@@ -728,7 +721,7 @@ func _update_hud() -> void:
 				CmdTool.FACTORY:
 					hint = "Left-click to place Vehicle Factory (-%d res) · [R] rotate · Right-click cancel" % BuildRules.cost_of(BuildRules.Kind.FACTORY) if _ghost_valid else _ghost_reason
 					hint_color = OK_COLOR if _ghost_valid else Hud.WARN_COLOR
-		Mode.DEAD:
+		ActionOwner.Mode.DEAD:
 			_hud.set_help("")
 			hint = "Respawning …"
 	_hud.set_hint(hint, hint_color)
@@ -745,11 +738,11 @@ func _update_hud() -> void:
 
 func _focus_point() -> Vector3:
 	match mode:
-		Mode.DRIVER:
+		ActionOwner.Mode.VEHICLE_DRIVER:
 			var v: SnapshotCodec.VehicleSnap = my_vehicle()
 			if v != null:
 				return v.pos
-		Mode.COMMANDER:
+		ActionOwner.Mode.COMMANDER_RTS:
 			return _cmd_focus
 	var me: SnapshotCodec.PlayerSnap = my_snap()
 	return me.pos if me != null else _camera.global_position
@@ -771,7 +764,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	var motion := event as InputEventMouseMotion
 	if motion != null and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var rel: Vector2 = motion.relative * _mouse_sensitivity
-		if mode == Mode.DRIVER:
+		if mode == ActionOwner.Mode.VEHICLE_DRIVER:
 			_orbit_yaw = wrapf(_orbit_yaw - rel.x, -PI, PI)
 			_orbit_pitch = clampf(_orbit_pitch - rel.y, -1.1, 0.35)
 		else:
@@ -779,7 +772,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			look_pitch = clampf(look_pitch - rel.y, -1.45, 1.45)
 		return
 	var click := event as InputEventMouseButton
-	if click != null and click.pressed and mode == Mode.COMMANDER:
+	if click != null and click.pressed and ActionOwner.is_commander(mode):
 		match click.button_index:
 			MOUSE_BUTTON_LEFT:
 				_handle_commander_left_click(click.position)
@@ -793,7 +786,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			MOUSE_BUTTON_WHEEL_DOWN:
 				_cmd_height = clampf(_cmd_height * 1.1, CMD_MIN_HEIGHT, CMD_MAX_HEIGHT)
 		return
-	if mode == Mode.COMMANDER:
+	if ActionOwner.is_commander(mode):
 		if event.is_action_pressed("cmd_tool_order"):
 			_select_cmd_tool(CmdTool.WAYPOINT)
 			return
@@ -806,7 +799,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif event.is_action_pressed("cmd_rotate_build") and _cmd_tool == CmdTool.FACTORY:
 			_build_yaw = wrapf(_build_yaw + PI * 0.25, -PI, PI)
 			return
-	if event.is_action_pressed("use") and mode != Mode.COMMANDER:
+	if event.is_action_pressed("use") and not ActionOwner.is_commander(mode):
 		request_action(NetProtocol.Action.USE_VEHICLE)
 	elif event.is_action_pressed("buy_vehicle"):
 		var fac: BuildRules.Building = nearest_own_building(BuildRules.Kind.FACTORY, false, false)
@@ -929,7 +922,7 @@ func _finish_bug_report(bug_id: String) -> void:
 		"ping_ms": snappedf(ping_ms(), 0.1),
 		"packet_loss": snappedf(packet_loss(), 0.001),
 		"state": State.find_key(state),
-		"mode": Mode.find_key(mode),
+		"mode": ActionOwner.mode_name(mode),
 		"player_id": my_id,
 		"team": Teams.name_of(my_team),
 		"position": str(me.pos) if me != null else "",
