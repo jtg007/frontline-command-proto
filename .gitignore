@@ -8,3 +8,10 @@ build_stamp.json
 # Test output
 tests/output/
 __pycache__/
+# Graphify local caches, machine pointers & dated auto-backups
+graphify-out/cache/
+graphify-out/20??-??-??/
+graphify-out/.graphify_*
+graphify-out/.needs_update
+graphify-out/cost.json
+graphify-out/manifest.json

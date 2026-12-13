@@ -27,6 +27,12 @@ jobs:
       - name: Import project
         run: godot --headless --path . --import || true
 
+      - name: Architecture gate self-tests
+        run: python3 -m unittest tests/tools/test_check_architecture.py
+
+      - name: Architecture & ratchet gate
+        run: python3 tools/check_architecture.py
+
       - name: Strict GDScript check (warnings are errors)
         run: tools/check_scripts.sh godot
 

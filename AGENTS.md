@@ -20,8 +20,10 @@ Mandatory, exception-free ground rules for every coding agent and contributor wo
 
 ## 2. Graphify Mandate (Knowledge-Graph Discipline)
 
-- **Query Before Changing Code:** Once `graphify-out/` is initialized in **Stage 0B (`Etappe 0B`)**, inspect callers, dependencies, and blast radius before editing code (`graphify callers <Symbol> [--depth 3]`, `graphify affected` / `graphify importers <File>`, `graphify query "<Question>"`).
-- **Update at Stage End:** At the end of every stage (`Etappe`), run `graphify update` (or `graphify . --update`) so the persistent graph stays synchronized with code and docs.
+- **Query Before Changing Code:** Before editing code or docs, inspect callers, dependencies, and blast radius:
+  - For **GDScript (`.gd`)** dependencies, callers, and transitive impact (since `graphify` CLI v0.9.x does not extract `.gd` ASTs): `python3 tools/check_architecture.py --deps <path_or_symbol>`.
+  - For **docs, CI, Python/Bash tools, and architecture concepts**: `graphify query "<Question>"`, `graphify callers <Symbol> [--depth 3]`, `graphify affected "<Node>"`, `graphify importers <File>`.
+- **Update at Stage End:** At the end of every stage (`Etappe`), run `graphify update .` (and `/graphify . --update` in an AI session when docs changed) so the persistent graph stays synchronized with code and docs.
 
 ## 3. Zero-Band-Aid Law (Striktes Pflaster-Verbot)
 
@@ -62,4 +64,4 @@ src/core/  ->  src/defs/  ->  src/rules/ & src/sim/ (+ src/world/)  ->  src/net/
     3. `python3 tests/integration/run_playtest1_sim.py`
     4. `python3 tests/integration/run_playtest2_sim.py`
   - *From Stage 0B (`Etappe 0B`) onward:* `tools/dev_quality.sh fast` during iteration; `tools/dev_quality.sh full` (including `tools/check_architecture.py`) completely green before every stage checkpoint.
-  - Finish every stage by updating `docs/ROADMAP_STATUS.md` (and `graphify update` once initialized) and creating a clean local git commit.
+  - Finish every stage by updating `docs/ROADMAP_STATUS.md`, running `graphify update .`, and creating a clean local git commit.
