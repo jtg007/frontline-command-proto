@@ -1,106 +1,103 @@
-# Let's Build a Free, Open-Source Spiritual Successor to Empires — Together (Modern Look, High-FPS Feel)
+# Frontline Command (Prototype) — Free, Open-Source FPS/RTS Hybrid
 
-**Community Discussion Draft · Working Title: "Empires 2" (we'll pick a real name together)**
+**100% Free & Open Source (`Apache-2.0` Code · `CC BY 4.0` Original Assets) · Clean-Room Spiritual Successor in the FPS/RTS Combined-Arms Genre**
 
-There is still nothing quite like *Empires*. A real RTS Commander managing economy and research from above, Engineers racing to build a Vehicle Factory under fire, custom-built tanks with directional armor and heat management rolling out to break a stalemate — it's one of the best multiplayer loops ever made.
+*(Note: `Frontline Command Proto` is a neutral, lore-free development codename; final game title and original factions will be chosen with the community for V1.0.)*
 
-We want to build a **100% free, open-source, clean-room spiritual successor** that preserves that tactical magic, fixes the biggest frustrations that keep lobbies empty today, and unlocks richer, more detailed battlefields without losing the snappy, high-FPS feel — even on older PCs.
-
-Above all, this is meant to be a **clean slate** for everyone who still loves this genre. No baggage, no endless theorycrafting — just an open project where anyone in the community can pull in the same direction and settle ideas by actually playing them.
-
-Before we write a single line of code, I want to pitch how this project would work, be upfront about how AI fits in, and show **exactly how you can get involved** — even if you've never written code in your life.
+An RTS Commander managing economy, base construction, and research from a **drivable Command Vehicle**, Engineers racing to construct forward structures and repair directional tank armor under fire, and custom-built vehicles with **4-side armor and weapon heat management** rolling out to break frontlines — built from scratch on **Godot 4.7** (strictly typed GDScript, multi-threaded Jolt 3D physics, ENet dedicated Linux server) for **uncapped 160–700+ FPS** responsiveness on modern PCs and a hard **60+ FPS** baseline on older hardware.
 
 ---
 
-## Straight Talk: 3 Honest Answers Up Front
+## Documentation Architecture (The 4 Binding Pillars)
 
-1. **"Why start from scratch when full FPS/RTS remakes take years of volunteer time?"**
-   Fair question — building an FPS/RTS hybrid is a massive undertaking, and everyone here has a job, classes, or a life outside gaming. That's why we aren't disappearing for a year to build 40 weapons and massive art packs in private. Instead, we're shipping **tiny, playable online slices from week one**. Milestone 1 is just one small greybox map, one Commander, one Vehicle Factory, and one tank rolling out to end a match. You don't have to trust promises or concept art — you'll be able to download a build, jump onto a test server, and judge real gameplay step by step.
-2. **"You mentioned AI — is this going to be soulless AI slop?"**
-   **No.** We are not dumping ugly, mismatched AI art into a folder and calling it a game. AI coding agents handle the repetitive heavy lifting (networking boilerplate, automated tests, server builds, bugfixes) under strict human direction, clean-room legal rules, and readable architecture. **Real players decide what stays, what gets cut, and what feels good** through live playtests.
-3. **"Will it look like blocky toy graphics — or sacrifice smooth FPS for eye candy?"**
-   **Neither.** Source 2013 runs at high FPS on modern PCs largely because tight entity and prop limits force maps to stay bare and flat — and heavy single-core combat spikes still cause steep frame drops that hit older CPUs hard. We are **not** doing blocky *BattleBit*-style low-poly, and we aren't chasing bloated 60 GB UE5 photorealism either. We're targeting **Godot 4.7** with multi-threaded Jolt physics, GPU instancing, and a grounded, **scalable stylized PBR (mid-poly)** art direction — real weathered metal, concrete, mud, and bold readable silhouettes.
-   * **On a modern PC (High):** Crisp dynamic shadows, rich materials, atmospheric lighting, dense cover/foliage, and uncapped high-refresh FPS (120/144+ Hz).
-   * **On an 8–12-year-old PC (Low):** A hard baseline of **60+ FPS** on an older quad-core CPU + entry-level GPU (GTX 750 Ti / Ryzen Vega 8 class). Even ancient office iGPUs (like Intel HD 4600) stay smoothly playable via built-in **3D Render Resolution Scaling** that keeps the HUD and text razor-sharp.
+Start here before contributing code, reviewing pull requests, or running a coding agent:
 
----
+| Document | Purpose |
+|---|---|
+| **[`AGENTS.md`](AGENTS.md)** | **Architecture Constitution:** Mandatory clean-room rules, Graphify workflow, zero-band-aid law, one-way layer dependencies, tick-rate independence, and stage gates. |
+| **[`docs/PROJECT_VISION.md`](docs/PROJECT_VISION.md)** | **Product & Legal Vision:** Clean-room IP framework, the **6 Mechanical Core Laws** for authentic veteran FPS/RTS feel, V1.0 Core vs. Post-1.0 scope, scalable stylized PBR art, and hardware targets. |
+| **[`docs/ARCHITECTURE_CONTRACTS.md`](docs/ARCHITECTURE_CONTRACTS.md)** | **7 Technical Contracts:** Flat server tick phases, central `ActionOwner`, `60 Hz / 30 Hz / High-FPS` three-clock model, Stage-2 prediction & lag-comp, Zero-Trust anti-cheat & relevancy culling, 4-side armor/heat/CV model, and `defs/` + Bot Law. |
+| **[`docs/ROADMAP_STATUS.md`](docs/ROADMAP_STATUS.md)** | **Verified IST Status & Roadmap:** Honest audit of the current codebase (`Steps A–F`), known issues, decisions log, and the binding flicker-free stage sequence (**`Etappe 0A` – `Etappe 6`**). |
 
-## What We Keep — and What We Fix From Day 1
-
-* **Dense, lived-in maps without losing that high-FPS feel:** Source 2013 stays fast largely because strict entity and prop limits force maps to stay bare. With multi-threaded physics, GPU-instanced modular prop kits, and clean CPU main-thread budgets, maps can finally be packed with real cover, ruins, fortifications, and foliage — while keeping big fights super responsive on modern rigs and reliably **60+ FPS** on older PCs.
-* **Never an empty server:** Lightweight **fill-bots** are a core feature, not an afterthought. Even if only 6 people log on at 10 PM, bots fill out the frontline — and an emergency bot-Commander can step in when nobody wants to sit in the CV.
-* **Less confusion, better feedback:** Clear 3D in-world Commander orders, plain-English UI feedback (*"Factory exit blocked"*, *"Need 150 more res"*), and a readable tank customizer without memorizing spreadsheets.
-* **Anti-griefing & real match endings:** Built-in Commander vote-eject, basic CV-griefing safeguards, squad-preserving auto-balance, and endgame pressure so rounds reach an exciting climax instead of stalling forever.
-* **Keep the depth that makes it special:** Asymmetric factions, 4 classic classes (Scout, Rifleman, Grenadier, Engineer), Squads & leader abilities, Radar research choices, directional armor (front/side/rear), weapon heat & cooling, and custom tank loadouts.
-* **Free, Open Source, Forever:** Apache-2.0 code, CC BY 4.0 assets, original clean-room IP (zero Valve/Empires code or stolen assets), direct IP join, self-hostable Linux servers, zero microtransactions, zero account locks.
-
-### A Realistic Version 1.0 Scope
-* **In V1.0:** Classic mode, 2 original factions, 4 classes, a streamlined research tree with real tech trade-offs, 4 distinct chassis (Jeep, APC with mobile spawn, Medium Tank, Heavy Tank) + Command Vehicle, fill-bots, and 2–3 well-detailed maps built with our Godot terrain & modular prop kit.
-* **After V1.0:** Conquest & Mission/Escort modes, Artillery/AFVs, expanded research branches, built-in VoIP, expanded community modding tools, and optional TrenchBroom brush-mapping support for Hammer veterans.
+**Current IST Build Guides (`Steps A–F` Prototype):**
+- [`docs/PLAYTEST_2.md`](docs/PLAYTEST_2.md) — Current default build guide (Refinery income, rotatable Vehicle Factory, tank purchase & rollout)
+- [`docs/PLAYTEST_1.md`](docs/PLAYTEST_1.md) — Starter-tank slice guide (`--starter-tank`: Commander waypoint & tank driving)
+- [`docs/HOSTING.md`](docs/HOSTING.md) — Running the headless Linux dedicated server (`UDP 27515`) on a VPS or UDP tunnel
 
 ---
 
-## How You Can Help (and Exactly What You Need)
+## Current Verified IST Build vs. Upcoming Stages
 
-You do **not** need to be a programmer or commit 20 hours a week. Pick whatever matches your skills and free time:
+We ship small, online-playable slices verified by automated multi-process ENet tests instead of disappearing into multi-year offline development:
 
-| Role | What You Actually Do | What You Need | Time Needed |
-|---|---|---|---|
-| **Playtester & Hardware Benchmarker** | Download a small zip, join our hosted online test server, play a 10–30 min match, hit **`F8`** if a bug happens (saves an automatic log), and post a 1-sentence report + your FPS/specs. | **Any Windows or Linux PC** (both older CPUs/GPUs *and* modern rigs are valuable so we test 60+ FPS Low scaling and High-refresh visuals!). No coding, no Steam account, no port-forwarding. | **15–30 mins** whenever a playtest drops |
-| **Empires Veteran & Balance Reviewer** | Keep the tactical soul alive. Critique mechanics specs (armor angles, heat curves, research costs, anti-griefing rules), suggest faction/game names, and tell us what feels wrong after playtests. | Experience playing *Empires* (or similar FPS/RTS games) and honest text feedback in Discord/forum. **Zero tools required.** | **5–15 mins** whenever you want to chime in |
-| **3D Modeler, Texture, UI & Sound Creator** | Create or polish grounded mid-poly tanks, buildings, reusable modular map props (barriers, rocks, ruins, foliage), shared trim-sheet PBR textures, crisp HUD icons, or punchy SFX (all original or CC-compatible). | Free tools you already know — **Blender** (3D), **Krita / GIMP / Inkscape** (textures & UI), or **Audacity** (Audio). GitHub optional (you can drop files in Discord and we'll commit them with full credit). | **Flexible** — even a single modular prop, icon, or sound helps |
-| **Mapper & Layout Designer** | Early on: sketch 2D tactical map layouts (choke points, cover density, resource nodes, sightlines, tank turning paths). Later: sculpt hills, paint roads, and place modular cover/fortifications directly in Godot (or optionally block out custom bunkers/structures in TrenchBroom if you're a Hammer veteran). | Right now: literally **pen & paper, Paint, or Excalidraw**. Later: free **Godot 4.7** with our all-in-one terrain & modular prop starter kit (instant WYSIWYG preview, no clunky import steps; optional TrenchBroom bridge for Hammer veterans). | **Flexible** — from one napkin sketch to a full map |
-| **Coder, Reviewer or AI-Assisted Builder** | Review pull requests for clean, CPU-friendly architecture, debug tricky netcode/physics edge cases, OR grab a small issue, pair with your preferred AI coding assistant following our clean-room rules, run the tests, and submit a PR. | Free **Godot 4.7** (strictly typed GDScript), **Git / GitHub**, and basic reading/testing discipline. *(Strict rule: never feed original Valve/Empires code or assets into prompts or PRs.)* | **1–2 hours** per small issue or PR review |
-| **Test Server Hoster** | Spin up a community dedicated server instance during 32/64-player stress tests (we provide a 1-command Linux package/Docker image). | Any basic **Linux VPS** (even a $5/month box) or spare Linux machine with an open UDP port. | **10 mins** setup per major stress test |
-
----
-
-## Our First 3 Online Playtests (No Setup Headaches)
-
-Every early test runs on a **hosted online test server** — just unzip, launch, and click Join:
-
-* **Playtest 1 (2 players, ~10 mins):** Commander drops a waypoint; driver hops into a tank and drives there. *Test goal: Does driving feel smooth over the internet, and are orders instantly clear?*
-* **Playtest 2 (2 players, ~15 mins):** Secure a resource node, build a Refinery & Vehicle Factory, buy a tank, and roll out. *Test goal: Catch every UI and economy annoyance.*
-* **Playtest 3 (~4v4 + fill-bots, ~30 mins):** First complete match to CV destruction and round restart. *Test goal: Does the core loop actually feel exciting?*
+- **Playable Today (`Steps A–F` Baseline):**
+  - Headless Linux dedicated server + Windows/Linux clients over ENet (`PROTOCOL_VERSION = 2`), reconnect handling, and one-key **`F8` diagnostic zip bundles**.
+  - Commander seat (`C`), RTS top-down camera, team-private 3D waypoints, `RequestLedger` duplicate-packet idempotency, and per-peer rate limiting.
+  - Resource Nodes, Refinery construction & periodic payouts (`+50 res / 3 s`), rotatable Vehicle Factory placement with live exit-lane ghosts and OBB clearance validation, atomic tank buying (`B`), and deterministic skid-steer raycast tank driving (`E`).
+  - *Honest IST Note:* The current `Steps A–F` build still runs on **Stage-1 netcode** (`30 Hz` sim / `15 Hz` snapshots / `120 ms` interpolation, static CV placeholder boxes, no combat yet). See [`docs/ROADMAP_STATUS.md`](docs/ROADMAP_STATUS.md) for the exact audit.
+- **Next Flicker-Free Stages (`Etappe 0B` – `Etappe 6`):**
+  - **`0B`:** `Graphify` knowledge graph + `tools/check_architecture.py` + `tools/dev_quality.sh` (`fast`/`full`).
+  - **`1`:** Behavior-preserving structural cut (`server_game.gd` tick phases, central `ActionOwner`, `tick_config.gd`, external `defs/` + `manifest_hash`).
+  - **`2`:** Stage-2 netcode & clock upgrade (**`60 Hz` sim / `30 Hz` snapshots**, Client-Side Prediction & Reconciliation for infantry + vehicles, **`160–700+ FPS`** render smoothing, `enter_view`/`leave_view` plumbing, Transform History, `Ed25519` handshake identity).
+  - **`3`:** Combat core (`<= 200 ms` lag-comp rifle, turret inertia + `WeaponHeat`, 4-side `ArmorPlates` + `HullHP` + resistances, **drivable & destructible Command Vehicle**).
+  - **`4`:** Complete match loop (energy-based Engineer universal tool, Barracks, Tickets + CV-destruction victory, residue-free multi-round reset).
+  - **`5`:** Server-side `InputCommand` fill-bots + 32-slot performance gate (`p95 < 5.0 ms`).
+  - **`6`:** Tactical depth (Minimap, Spotting/Fog-of-War with armed Zero-Trust Snapshot Culling, 4 classes, Squads, 3-branch research tree, Tank Customizer UI).
 
 ---
 
-## Want to Jump In? Reply With 2 Quick Things:
+## Developer Quick Start
 
-To kick off the discussion (and see who wants in on Playtest 1), drop a reply below:
-
-1. **Your non-negotiables & pet peeves:** What 2 mechanics from *Empires* MUST stay, and what annoyed you most that we should fix from Day 1?
-2. **How you'd like to help (if at all):** Just drop your role(s) from the table above — e.g. *"Playtester on an old i5 + GTX 750 Ti"*, *"Balance feedback"*, *"Can model modular map props in Blender"*, or *"Happy to review GDScript PRs"*.
-
-Skeptics, lurkers, and wild name/faction ideas are all welcome.
-
-> **Want the full technical & legal blueprint?** Everything from the Godot 4.7 vs. Dæmon breakdown, clean-room IP rules, two-stage netcode, anti-single-core CPU rules, scalable PBR art & Godot terrain mapping pipeline, 60+ FPS hardware benchmarks, and governance to the exact AI agent kickoff spec is documented in [`docs/PROJECT_VISION.md`](docs/PROJECT_VISION.md).
----
-
-## Developer Quick Start (Steps A–F prototype)
-
-Requires **Godot 4.7.x** (standard build) and Python 3 for the integration tests.
+Requires **Godot 4.7.x** (`4.7.2` stable pinned in CI) and **Python 3** for multi-process ENet integration tests.
 
 ```bash
-godot --path .                                   # play (menu → "Host local test server + join")
-godot --headless --path . -- --server            # dedicated server on UDP 27515
+# Launch interactive client (Menu -> "Host local test server + join" for instant solo test)
+godot --path .
+
+# Run headless dedicated server (default Playtest 2 economy mode on UDP 27515)
+godot --headless --path . -- --server
+# Optional Playtest 1 mode with pre-spawned tanks:
+godot --headless --path . -- --server --starter-tank
+
+# Direct-connect a client from CLI
 godot --path . -- --connect=127.0.0.1:27515 --name=Ann --team=blue
 
-tools/check_scripts.sh                           # strict typed-GDScript check
+# Run all automated quality gates (40 GDScript files, 30 unit tests, 2 ENet simulations)
+tools/check_scripts.sh
 godot --headless --path . -s tests/run_unit_tests.gd
-python3 tests/integration/run_playtest1_sim.py   # Steps A–C regression over ENet
-python3 tests/integration/run_playtest2_sim.py   # Steps D–F economy, building & tank buy over ENet
-tools/package.sh --server-address=HOST:PORT      # Windows/Linux clients + Linux server zips in dist/
+python3 tests/integration/run_playtest1_sim.py
+python3 tests/integration/run_playtest2_sim.py
+
+# Package Windows/Linux clients + Linux dedicated server archives into dist/
+tools/package.sh --server-address=HOST:PORT
 ```
 
-| Where | What |
-|---|---|
-| `src/net/` | ENet transport: the only RPC node (`net_bridge.gd`), binary snapshots, interpolation buffer, request-id idempotency, rate limits |
-| `src/server/` | Authoritative server: one central tick steps all players, vehicles, building construction, and Refinery payouts (no per-entity scripts) |
-| `src/rules/` | Pure gameplay rules with plain-English refusal messages (seats, Commander, waypoints, economy, building placement, tank purchases) |
-| `src/sim/` | Pure movement math & static/kinematic bodies: infantry, skid-steer tank, 4-ray suspension, building colliders |
-| `src/client/` | Client: cameras (FPS / driver / Commander), build ghosts, HUD, join menu, F8 bug bundle, test bots |
-| `maps/greybox_01/` | Native Godot greybox map (generated by `tools/build_greybox_map.gd`, editable in the editor) |
-| `docs/` | Vision blueprint, Playtest 1 & 2 guides, hosting guide |
+---
 
-Current state and next steps are tracked in [`STATUS.md`](STATUS.md).
+## Repository Layout
+
+| Path | Contents |
+|---|---|
+| `src/core/` | Engine-level primitives (`BuildInfo`, `EventLog`, `FrameStats`, `LaunchArgs`; `TickConfig` in Stage 1) |
+| `src/rules/` | Pure, transport-free gameplay rules returning plain-English refusal messages (`Teams`, `OrderRules`, `BuildRules`; `ActionOwner` in Stage 1) |
+| `src/sim/` | Deterministic movement & collider builders (`PlayerMotor`, `TankDriveModel`, `TankSuspension`, `BodyFactory`) |
+| `src/world/` | Scriptless map metadata extraction (`MapInfo` reading `Markers` from `.tscn` scenes) |
+| `src/net/` | `NetBridge` (the **only** `@rpc` node), `NetProtocol`, `SnapshotCodec`, `SnapshotBuffer`, `RequestLedger`, `RateLimiter` |
+| `src/server/` | Authoritative dedicated server simulation (`ServerGame`, decomposing into flat `phases/` in Stage 1) |
+| `src/client/` | Client presentation, cameras, placement ghosts, procedural `Hud`, `JoinMenu`, `WorldView`, `VisualFactory`, `BugReporter` (`F8`), E2E test bots |
+| `maps/greybox_01/` | Reproducible native Godot greybox battlefield generated by `tools/build_greybox_map.gd` |
+| `tests/` | `30` fast unit tests (`tests/unit/`) + multi-process ENet simulations (`tests/integration/`) |
+| `tools/` | Static typing gate (`check_scripts.sh`), map generator, build stamper, release packager (`package.sh`) |
+
+---
+
+## How to Get Involved
+
+| Role | How You Contribute | What You Need |
+|---|---|---|
+| **Playtester & Hardware Benchmarker** | Join hosted playtests (10–20 min), test on older quad-cores/iGPUs or high-refresh rigs, press **`F8`** on any bug, and share a 1-sentence report + FPS. | Windows or Linux PC; zero account or port-forwarding required. |
+| **Genre Veteran & Balance Reviewer** | Critique armor angles, heat curves, research trade-offs, and anti-griefing rules; propose original faction/game names. | FPS/RTS tactical experience and honest feedback. |
+| **3D, Texture, UI & Audio Creator** | Author grounded mid-poly vehicles, structures, reusable modular props, trim-sheet PBR textures, crisp HUD icons, or original SFX (`CC BY 4.0`). | Blender, Krita/GIMP/Inkscape, or Audacity. |
+| **Mapper & Layout Designer** | Sketch tactical choke points/sightlines now, or sculpt open vehicle terrain and modular cover directly in Godot 4.7. | Pen/Excalidraw or Godot 4.7. |
+| **Coder, Reviewer & AI-Assisted Builder** | Implement scoped stages or review PRs under [`AGENTS.md`](AGENTS.md) and [`docs/ARCHITECTURE_CONTRACTS.md`](docs/ARCHITECTURE_CONTRACTS.md). *(Strict Clean-Room Law: never use proprietary Valve/Empires code or assets.)* | Godot 4.7, strictly typed GDScript, Git. |
+| **Test Server Hoster** | Host a lightweight dedicated Linux server during 32/64-slot community stress tests ([`docs/HOSTING.md`](docs/HOSTING.md)). | Basic Linux VPS (`~5 EUR/month`) or open UDP port. |
